@@ -5,6 +5,7 @@ function hypeApp() {
       authenticated: false,
       username: "",
     },
+    loginModalOpen: false,
     loginForm: {
       username: "admin",
       password: "",
@@ -110,9 +111,13 @@ function hypeApp() {
     async init() {
       this.resetForm();
       await this.checkAuth();
-      if (this.auth.authenticated) {
-        await this.bootstrapApp();
-      }
+      await this.bootstrapApp();
+    },
+
+    openLoginModal() {
+      this.loginForm.error = "";
+      this.loginForm.password = "";
+      this.loginModalOpen = true;
     },
 
     async checkAuth() {
@@ -150,7 +155,9 @@ function hypeApp() {
         this.auth.username = data.username;
         this.pwdForm.new_username = data.username;
         this.loginForm.password = "";
-        await this.bootstrapApp();
+        this.loginModalOpen = false;
+        this.showToast(`欢迎回来，${data.username}`);
+        await this.reloadAllEnvironmentData();
       } catch (e) {
         this.loginForm.error = "网络异常，无法连接服务器";
       } finally {
@@ -162,13 +169,13 @@ function hypeApp() {
       try {
         await fetch("/api/auth/logout", { method: "POST" });
       } catch (e) {}
-      this.disconnectWS();
       this.auth.authenticated = false;
       this.auth.username = "";
-      this.strategies = [];
-      this.orders = [];
-      this.cycles = [];
-      this.logs = [];
+      this.strategyModal.open = false;
+      if (this.tab === "settings") {
+        this.tab = "dashboard";
+      }
+      this.showToast("已退出登录，当前为只读浏览模式");
     },
 
     async changePassword() {
@@ -200,15 +207,18 @@ function hypeApp() {
     },
 
     async reloadAllEnvironmentData() {
-      await Promise.all([
+      const tasks = [
         this.loadCoins(),
         this.loadSummary(),
         this.loadStrategies(),
-        this.loadSettings(),
         this.loadCycles(),
         this.loadOrders(),
         this.loadLogs(),
-      ]);
+      ];
+      if (this.auth.authenticated) {
+        tasks.push(this.loadSettings());
+      }
+      await Promise.all(tasks);
       await this.loadEquityCurve();
     },
 
@@ -227,9 +237,11 @@ function hypeApp() {
       });
       const data = await resp.json().catch(() => ({}));
       if (resp.status === 401) {
-        this.disconnectWS();
         this.auth.authenticated = false;
-        throw new Error("登录会话已过期，请重新登录");
+        this.strategyModal.open = false;
+        if (this.tab === "settings") this.tab = "dashboard";
+        this.loginModalOpen = true;
+        throw new Error("请先登录管理员账号后再执行此操作");
       }
       if (!resp.ok) {
         throw new Error(data.detail || data.message || `HTTP ${resp.status}`);
@@ -248,7 +260,6 @@ function hypeApp() {
     },
 
     connectWS() {
-      if (!this.auth.authenticated) return;
       this.disconnectWS();
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       const wsUrl = `${proto}//${location.host}/ws/live`;
@@ -256,15 +267,9 @@ function hypeApp() {
       this.ws.onopen = () => {
         this.wsConnected = true;
       };
-      this.ws.onclose = (ev) => {
+      this.ws.onclose = () => {
         this.wsConnected = false;
-        if (ev.code === 4401) {
-          this.auth.authenticated = false;
-          return;
-        }
-        if (this.auth.authenticated) {
-          this.wsReconnectTimer = setTimeout(() => this.connectWS(), 2000);
-        }
+        this.wsReconnectTimer = setTimeout(() => this.connectWS(), 2000);
       };
       this.ws.onerror = () => {
         this.wsConnected = false;
@@ -319,6 +324,10 @@ function hypeApp() {
     },
 
     switchTab(name) {
+      if (name === "settings" && !this.auth.authenticated) {
+        this.openLoginModal();
+        return;
+      }
       this.tab = name;
       if (name === "dashboard") {
         this.loadEquityCurve();

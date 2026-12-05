@@ -10,7 +10,7 @@ from app.engine.trading_engine import TradingEngine
 from app.models import EventLog, OrderRecord, RollCycle, Strategy
 from app.schemas import EventLogOut, OrderOut, RollCycleOut
 
-router = APIRouter(tags=["orders_logs"], dependencies=[Depends(require_auth)])
+router = APIRouter(tags=["orders_logs"])
 
 
 def get_engine(request: Request) -> TradingEngine:
@@ -39,7 +39,7 @@ async def list_orders(
     return [OrderOut.model_validate(r) for r in rows]
 
 
-@router.post("/api/orders/{cloid}/cancel")
+@router.post("/api/orders/{cloid}/cancel", dependencies=[Depends(require_auth)])
 async def cancel_order(
     cloid: str,
     engine: TradingEngine = Depends(get_engine),

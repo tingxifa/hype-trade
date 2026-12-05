@@ -11,7 +11,7 @@ from app.engine.trading_engine import ACTIVE_STATUSES, TradingEngine
 from app.models import RollCycle, Strategy
 from app.schemas import PreviewRequest, RollCycleOut, StrategyCreate, StrategyOut, StrategyUpdate
 
-router = APIRouter(prefix="/api/strategies", tags=["strategies"], dependencies=[Depends(require_auth)])
+router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 
 
 def get_engine(request: Request) -> TradingEngine:
@@ -24,7 +24,7 @@ def _serialize_strategy(st: Strategy, engine: TradingEngine) -> StrategyOut:
     return out
 
 
-@router.post("/preview")
+@router.post("/preview", dependencies=[Depends(require_auth)])
 async def preview_strategy(req: PreviewRequest, engine: TradingEngine = Depends(get_engine)):
     mids = await engine.client.get_all_mids()
     sym = req.symbol.strip().upper()
@@ -58,7 +58,7 @@ async def list_strategies(
     return [_serialize_strategy(s, engine) for s in rows]
 
 
-@router.post("", response_model=StrategyOut)
+@router.post("", response_model=StrategyOut, dependencies=[Depends(require_auth)])
 async def create_strategy(
     req: StrategyCreate,
     engine: TradingEngine = Depends(get_engine),
@@ -112,7 +112,7 @@ async def get_strategy(
     return _serialize_strategy(st, engine)
 
 
-@router.patch("/{strategy_id}", response_model=StrategyOut)
+@router.patch("/{strategy_id}", response_model=StrategyOut, dependencies=[Depends(require_auth)])
 async def update_strategy(
     strategy_id: int,
     req: StrategyUpdate,
@@ -142,7 +142,7 @@ async def update_strategy(
     return _serialize_strategy(st, engine)
 
 
-@router.delete("/{strategy_id}")
+@router.delete("/{strategy_id}", dependencies=[Depends(require_auth)])
 async def delete_strategy(
     strategy_id: int,
     engine: TradingEngine = Depends(get_engine),
@@ -160,7 +160,7 @@ async def delete_strategy(
     return {"ok": True}
 
 
-@router.post("/{strategy_id}/start", response_model=StrategyOut)
+@router.post("/{strategy_id}/start", response_model=StrategyOut, dependencies=[Depends(require_auth)])
 async def start_strategy(strategy_id: int, engine: TradingEngine = Depends(get_engine)):
     try:
         st = await engine.start_strategy(strategy_id)
@@ -169,7 +169,7 @@ async def start_strategy(strategy_id: int, engine: TradingEngine = Depends(get_e
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.post("/{strategy_id}/pause", response_model=StrategyOut)
+@router.post("/{strategy_id}/pause", response_model=StrategyOut, dependencies=[Depends(require_auth)])
 async def pause_strategy(strategy_id: int, engine: TradingEngine = Depends(get_engine)):
     try:
         st = await engine.pause_strategy(strategy_id)
@@ -178,7 +178,7 @@ async def pause_strategy(strategy_id: int, engine: TradingEngine = Depends(get_e
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.post("/{strategy_id}/close", response_model=StrategyOut)
+@router.post("/{strategy_id}/close", response_model=StrategyOut, dependencies=[Depends(require_auth)])
 async def close_strategy(strategy_id: int, engine: TradingEngine = Depends(get_engine)):
     try:
         st = await engine.manual_close_strategy(strategy_id)
@@ -187,7 +187,7 @@ async def close_strategy(strategy_id: int, engine: TradingEngine = Depends(get_e
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.post("/{strategy_id}/roll", response_model=StrategyOut)
+@router.post("/{strategy_id}/roll", response_model=StrategyOut, dependencies=[Depends(require_auth)])
 async def roll_strategy(strategy_id: int, engine: TradingEngine = Depends(get_engine)):
     try:
         st = await engine.manual_roll_strategy(strategy_id)

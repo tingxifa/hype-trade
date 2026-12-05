@@ -23,26 +23,43 @@ def client(tmp_path):
 
 
 def test_auth_gate_and_login_flow(client: TestClient):
-    # Homepage HTML loads (shows login screen in browser)
+    # Homepage HTML loads directly into public read-only view
     r = client.get("/")
     assert r.status_code == 200
     assert "HYPE·TRADE" in r.text
 
-    # Unauthenticated requests to protected APIs must be rejected with 401
-    assert client.get("/api/dashboard/summary").status_code == 401
-    assert client.get("/api/strategies").status_code == 401
-    assert client.get("/api/settings").status_code == 401
+    # Public read-only endpoints are accessible WITHOUT login
     assert client.get("/api/auth/me").json()["authenticated"] is False
+    assert client.get("/api/dashboard/summary").status_code == 200
+    assert client.get("/api/dashboard/equity-curve").status_code == 200
+    assert client.get("/api/coins").status_code == 200
+    assert client.get("/api/strategies").status_code == 200
+    assert client.get("/api/orders").status_code == 200
+    assert client.get("/api/cycles").status_code == 200
+    assert client.get("/api/logs").status_code == 200
+
+    # All write / control / sensitive settings endpoints MUST reject unauthenticated guests with 401
+    assert client.get("/api/settings").status_code == 401
+    assert client.patch("/api/settings", json={"trading_mode": "TESTNET"}).status_code == 401
+    assert client.post("/api/strategies", json={"name": "", "symbol": "HYPE", "initial_margin": 100, "leverage": 5}).status_code == 401
+    assert client.post("/api/strategies/1/start").status_code == 401
+    assert client.post("/api/strategies/1/pause").status_code == 401
+    assert client.post("/api/strategies/1/close").status_code == 401
+    assert client.post("/api/strategies/1/roll").status_code == 401
+    assert client.delete("/api/strategies/1").status_code == 401
+    assert client.post("/api/orders/0xabc/cancel").status_code == 401
+    assert client.post("/api/settings/paper/price-override", json={"symbol": "HYPE", "price": 30.0}).status_code == 401
+    assert client.post("/api/emergency-stop").status_code == 401
 
     # Wrong password rejected
     bad = client.post("/api/auth/login", json={"username": "admin", "password": "wrong"})
     assert bad.status_code == 401
 
-    # Correct default login succeeds and sets HttpOnly session cookie
+    # Correct default login succeeds and unlocks settings & controls
     ok = client.post("/api/auth/login", json={"username": "admin", "password": "hype123456"})
     assert ok.status_code == 200
     assert client.get("/api/auth/me").json()["authenticated"] is True
-    assert client.get("/api/dashboard/summary").status_code == 200
+    assert client.get("/api/settings").status_code == 200
 
     # Change password works
     ch = client.post(
@@ -52,14 +69,15 @@ def test_auth_gate_and_login_flow(client: TestClient):
     assert ch.status_code == 200
     assert ch.json()["username"] == "trader"
 
-    # Logout clears session
+    # Logout returns to guest read-only mode (summary=200, settings=401)
     client.post("/api/auth/logout")
-    assert client.get("/api/dashboard/summary").status_code == 401
+    assert client.get("/api/dashboard/summary").status_code == 200
+    assert client.get("/api/settings").status_code == 401
 
     # Re-login with new credentials succeeds
     relog = client.post("/api/auth/login", json={"username": "trader", "password": "newsecret999"})
     assert relog.status_code == 200
-    assert client.get("/api/dashboard/summary").status_code == 200
+    assert client.get("/api/settings").status_code == 200
 
 
 def test_full_api_lifecycle_and_wallet_settings(client: TestClient):

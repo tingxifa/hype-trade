@@ -5,7 +5,6 @@ from fastapi import APIRouter, Depends, Request, WebSocket, WebSocketDisconnect
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from app.auth import require_auth, verify_ws_auth
 from app.database import get_db
 from app.engine.trading_engine import TradingEngine
 from app.models import AccountSnapshot
@@ -17,12 +16,12 @@ def get_engine(request: Request) -> TradingEngine:
     return request.app.state.engine
 
 
-@router.get("/api/dashboard/summary", dependencies=[Depends(require_auth)])
+@router.get("/api/dashboard/summary")
 async def dashboard_summary(engine: TradingEngine = Depends(get_engine)):
     return await engine.get_dashboard_summary()
 
 
-@router.get("/api/dashboard/equity-curve", dependencies=[Depends(require_auth)])
+@router.get("/api/dashboard/equity-curve")
 async def equity_curve(
     limit: int = 200,
     engine: TradingEngine = Depends(get_engine),
@@ -49,7 +48,7 @@ async def equity_curve(
     ]
 
 
-@router.get("/api/coins", dependencies=[Depends(require_auth)])
+@router.get("/api/coins")
 async def list_coins(engine: TradingEngine = Depends(get_engine)):
     meta = await engine.client.get_coins_meta()
     mids = await engine.client.get_all_mids()
@@ -71,9 +70,6 @@ async def list_coins(engine: TradingEngine = Depends(get_engine)):
 
 @router.websocket("/ws/live")
 async def ws_live(websocket: WebSocket):
-    if not verify_ws_auth(websocket):
-        await websocket.close(code=4401)
-        return
     await websocket.accept()
     engine: TradingEngine = websocket.app.state.engine
     q = engine.subscribe()

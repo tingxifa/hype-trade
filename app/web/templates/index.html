@@ -18,15 +18,17 @@
     <span x-text="toast.message"></span>
   </div>
 
-  <!-- ==================== LOGIN GATE ==================== -->
-  <div x-show="auth.checked && !auth.authenticated" x-cloak
-       class="min-h-screen flex items-center justify-center p-4 bg-[#0b0f14]">
-    <div class="card w-full max-w-md p-7 space-y-5 shadow-2xl">
+  <!-- ==================== LOGIN MODAL ==================== -->
+  <div x-show="loginModalOpen && !auth.authenticated" x-cloak
+       @click.self="loginModalOpen = false"
+       class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="card w-full max-w-md p-7 space-y-5 shadow-2xl relative">
+      <button @click="loginModalOpen = false" class="absolute top-4 right-4 text-slate-400 hover:text-white text-xl leading-none">&times;</button>
       <div class="flex items-center gap-3">
         <div class="w-11 h-11 rounded-xl bg-emerald-400/15 border border-emerald-400/40 flex items-center justify-center text-emerald-300 font-black text-xl">H</div>
         <div>
-          <div class="text-lg font-bold tracking-wide">HYPE·TRADE</div>
-          <div class="text-xs text-slate-400">Hyperliquid 自动滚仓交易终端 · 安全登录</div>
+          <div class="text-lg font-bold tracking-wide">管理员登录</div>
+          <div class="text-xs text-slate-400">登录后解锁策略管理、启停平仓与系统设置</div>
         </div>
       </div>
 
@@ -46,15 +48,11 @@
           <span x-text="loginForm.loading ? '验证中...' : '登录交易终端'"></span>
         </button>
       </form>
-
-      <div class="text-[11px] text-slate-500 pt-2 border-t border-[#1e2a38] leading-relaxed">
-        首次默认账号 <span class="font-mono-num text-slate-300">admin</span> / <span class="font-mono-num text-slate-300">hype123456</span>（可通过 <span class="font-mono-num">.env</span> 或登录后在「系统设置」修改密码）。
-      </div>
     </div>
   </div>
 
-  <!-- ==================== MAIN AUTHENTICATED APP ==================== -->
-  <div x-show="auth.checked && auth.authenticated" x-cloak class="min-h-screen flex flex-col">
+  <!-- ==================== MAIN APP (PUBLIC READ-ONLY + AUTHENTICATED OPERATOR) ==================== -->
+  <div x-show="auth.checked" x-cloak class="min-h-screen flex flex-col">
 
     <!-- Top Navigation Bar -->
     <header class="border-b border-[#223040] bg-[#0e141c]/95 backdrop-blur sticky top-0 z-30">
@@ -68,8 +66,8 @@
             </div>
           </div>
 
-          <!-- Instant 3-Way Environment Switcher -->
-          <div class="flex items-center bg-[#0a0f15] border border-[#223040] rounded-lg p-0.5 text-xs font-semibold">
+          <!-- Environment Indicator (Interactive Switcher for Admin | Read-only Badge for Guest) -->
+          <div x-show="auth.authenticated" class="flex items-center bg-[#0a0f15] border border-[#223040] rounded-lg p-0.5 text-xs font-semibold">
             <button @click="switchEnvironment('PAPER')"
                     class="px-2.5 py-1 rounded-md transition"
                     :class="summary.trading_mode === 'PAPER' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40' : 'text-slate-400 hover:text-slate-200'">
@@ -86,6 +84,9 @@
               生产实盘
             </button>
           </div>
+          <span x-show="!auth.authenticated" class="badge"
+                :class="summary.trading_mode === 'MAINNET' ? 'badge-red' : (summary.trading_mode === 'TESTNET' ? 'badge-amber' : 'badge-green')"
+                x-text="modeLabel(summary.trading_mode)"></span>
 
           <!-- Live Ticker & WS Stream Status -->
           <div class="hidden xl:flex items-center gap-3 text-xs font-mono-num text-slate-300 pl-3 border-l border-[#223040]">
@@ -109,20 +110,30 @@
           </button>
           <button @click="switchTab('orders')" class="tab-btn" :class="tab === 'orders' && 'active'">订单与滚仓</button>
           <button @click="switchTab('logs')" class="tab-btn" :class="tab === 'logs' && 'active'">系统日志</button>
-          <button @click="switchTab('settings')" class="tab-btn" :class="tab === 'settings' && 'active'">系统设置</button>
+          <button x-show="auth.authenticated" @click="switchTab('settings')" class="tab-btn" :class="tab === 'settings' && 'active'">系统设置</button>
         </nav>
 
         <!-- Global Actions & Account -->
         <div class="flex items-center gap-2">
-          <button @click="openCreateModal()" class="btn-primary flex items-center gap-1">
-            <span>＋ 新建策略</span>
-          </button>
-          <button @click="triggerEmergencyStop()" class="btn-danger" title="立即撤单并市价全平当前环境所有持仓策略">
-            一键急停
-          </button>
-          <button @click="logout()" class="btn-ghost text-xs text-slate-400 hover:text-white" :title="'退出登录 (' + auth.username + ')'">
-            <span x-text="auth.username"></span> · 退出
-          </button>
+          <template x-if="auth.authenticated">
+            <div class="flex items-center gap-2">
+              <button @click="openCreateModal()" class="btn-primary flex items-center gap-1">
+                <span>＋ 新建策略</span>
+              </button>
+              <button @click="triggerEmergencyStop()" class="btn-danger" title="立即撤单并市价全平当前环境所有持仓策略">
+                一键急停
+              </button>
+              <button @click="logout()" class="btn-ghost text-xs text-slate-400 hover:text-white" :title="'退出登录 (' + auth.username + ')'">
+                <span x-text="auth.username"></span> · 退出
+              </button>
+            </div>
+          </template>
+          <template x-if="!auth.authenticated">
+            <div class="flex items-center gap-2">
+              <span class="badge badge-gray">只读浏览</span>
+              <button @click="openLoginModal()" class="btn-primary text-xs">管理员登录</button>
+            </div>
+          </template>
         </div>
       </div>
     </header>
@@ -192,7 +203,7 @@
 
         <!-- Chart + Paper Simulator Panel -->
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div class="card p-4" :class="summary.trading_mode === 'PAPER' ? 'lg:col-span-8' : 'lg:col-span-12'">
+          <div class="card p-4" :class="(auth.authenticated && summary.trading_mode === 'PAPER') ? 'lg:col-span-8' : 'lg:col-span-12'">
             <div class="flex items-center justify-between mb-3">
               <div>
                 <h2 class="text-sm font-semibold">账户净值走势 <span class="text-xs text-slate-400 font-normal" x-text="'(' + modeLabel(summary.trading_mode) + ')'"></span></h2>
@@ -205,8 +216,8 @@
             </div>
           </div>
 
-          <!-- Paper Trading Price Simulator (Only visible in PAPER mode) -->
-          <div x-show="summary.trading_mode === 'PAPER'" class="card p-4 lg:col-span-4 flex flex-col justify-between">
+          <!-- Paper Trading Price Simulator (Only visible for logged-in admin in PAPER mode) -->
+          <div x-show="auth.authenticated && summary.trading_mode === 'PAPER'" class="card p-4 lg:col-span-4 flex flex-col justify-between">
             <div>
               <div class="flex items-center justify-between mb-2">
                 <h2 class="text-sm font-semibold text-emerald-300">模拟盘行情演练台</h2>
@@ -280,7 +291,8 @@
 
           <template x-if="activeStrategies().length === 0">
             <div class="py-10 text-center text-slate-400 text-sm">
-              当前环境暂无运行中的策略。点击右上角 <button @click="openCreateModal()" class="text-emerald-300 underline">＋ 新建策略</button> 开始自动交易。
+              <span>当前环境暂无运行中的策略。</span>
+              <span x-show="auth.authenticated">点击右上角 <button @click="openCreateModal()" class="text-emerald-300 underline">＋ 新建策略</button> 开始自动交易。</span>
             </div>
           </template>
 
@@ -375,12 +387,12 @@
                   </div>
                 </div>
 
-                <!-- Quick Actions -->
+                <!-- Quick Actions (Guest: View Roll Timeline only | Admin: Full controls) -->
                 <div class="flex items-center gap-1.5 pt-2 border-t border-[#223040]">
                   <button @click="openDetailModal(st)" class="btn-ghost text-xs flex-1">滚仓链路</button>
-                  <button @click="manualRoll(st.id)" x-show="st.status === 'HOLDING'" class="btn-ghost text-xs text-emerald-300">立即滚仓</button>
-                  <button @click="pauseStrategy(st.id)" class="btn-ghost text-xs text-amber-300">暂停</button>
-                  <button @click="closeStrategy(st.id)" class="btn-danger text-xs">平仓</button>
+                  <button x-show="auth.authenticated && st.status === 'HOLDING'" @click="manualRoll(st.id)" class="btn-ghost text-xs text-emerald-300">立即滚仓</button>
+                  <button x-show="auth.authenticated" @click="pauseStrategy(st.id)" class="btn-ghost text-xs text-amber-300">暂停</button>
+                  <button x-show="auth.authenticated" @click="closeStrategy(st.id)" class="btn-danger text-xs">平仓</button>
                 </div>
               </div>
             </template>
@@ -400,7 +412,7 @@
                 <button @click="strategyFilter='STOPPED'" class="btn-ghost text-xs" :class="strategyFilter==='STOPPED' && 'border-emerald-400 text-emerald-300'">已停止/待命</button>
               </div>
             </div>
-            <button @click="openCreateModal()" class="btn-primary text-xs">＋ 新建滚仓策略</button>
+            <button x-show="auth.authenticated" @click="openCreateModal()" class="btn-primary text-xs">＋ 新建滚仓策略</button>
           </div>
 
           <div class="overflow-x-auto custom-scroll">
@@ -462,12 +474,12 @@
                     </td>
                     <td class="py-3 px-2 text-right">
                       <div class="inline-flex flex-wrap justify-end gap-1">
-                        <button x-show="['IDLE','PAUSED','STOPPED','ERROR'].includes(st.status)" @click="startStrategy(st.id)" class="btn-primary text-xs px-2.5 py-1">启动</button>
-                        <button x-show="['OPENING','HOLDING','ROLLING_CLOSE','ROLLING_ADD','COOLDOWN'].includes(st.status)" @click="pauseStrategy(st.id)" class="btn-ghost text-xs px-2.5 py-1 text-amber-300">暂停</button>
-                        <button x-show="st.position_size > 0" @click="closeStrategy(st.id)" class="btn-danger text-xs px-2.5 py-1">平仓</button>
+                        <button x-show="auth.authenticated && ['IDLE','PAUSED','STOPPED','ERROR'].includes(st.status)" @click="startStrategy(st.id)" class="btn-primary text-xs px-2.5 py-1">启动</button>
+                        <button x-show="auth.authenticated && ['OPENING','HOLDING','ROLLING_CLOSE','ROLLING_ADD','COOLDOWN'].includes(st.status)" @click="pauseStrategy(st.id)" class="btn-ghost text-xs px-2.5 py-1 text-amber-300">暂停</button>
+                        <button x-show="auth.authenticated && st.position_size > 0" @click="closeStrategy(st.id)" class="btn-danger text-xs px-2.5 py-1">平仓</button>
                         <button @click="openDetailModal(st)" class="btn-ghost text-xs px-2.5 py-1">详情</button>
-                        <button @click="openEditModal(st)" class="btn-ghost text-xs px-2.5 py-1">编辑</button>
-                        <button x-show="!['OPENING','HOLDING','ROLLING_CLOSE','ROLLING_ADD','CLOSING'].includes(st.status) && st.position_size <= 0"
+                        <button x-show="auth.authenticated" @click="openEditModal(st)" class="btn-ghost text-xs px-2.5 py-1">编辑</button>
+                        <button x-show="auth.authenticated && !['OPENING','HOLDING','ROLLING_CLOSE','ROLLING_ADD','CLOSING'].includes(st.status) && st.position_size <= 0"
                                 @click="deleteStrategy(st.id)" class="btn-ghost text-xs px-2 py-1 text-rose-400">删</button>
                       </div>
                     </td>
@@ -553,7 +565,7 @@
                   <th class="py-2 px-2">数量 / 已成</th>
                   <th class="py-2 px-2">手续费</th>
                   <th class="py-2 px-2">状态</th>
-                  <th class="py-2 px-2 text-right">操作</th>
+                  <th x-show="auth.authenticated" class="py-2 px-2 text-right">操作</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-[#1c2735]">
@@ -580,7 +592,7 @@
                             :class="o.status==='FILLED' ? 'badge-green' : (o.status==='OPEN' ? 'badge-blue' : (o.status==='FAILED' ? 'badge-red' : 'badge-gray'))"
                             x-text="o.status"></span>
                     </td>
-                    <td class="py-2.5 px-2 text-right">
+                    <td x-show="auth.authenticated" class="py-2.5 px-2 text-right">
                       <button x-show="o.status === 'OPEN'" @click="cancelOrder(o.cloid)" class="btn-danger text-xs px-2 py-0.5">撤单</button>
                     </td>
                   </tr>
@@ -622,8 +634,8 @@
         </div>
       </section>
 
-      <!-- ==================== TAB 5: SETTINGS ==================== -->
-      <section x-show="tab === 'settings'" x-cloak class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <!-- ==================== TAB 5: SETTINGS (ADMIN ONLY) ==================== -->
+      <section x-show="tab === 'settings' && auth.authenticated" x-cloak class="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <!-- Left: API Wallet & Engine Configuration -->
         <div class="card p-5 space-y-4">
           <div class="flex items-center justify-between">
@@ -780,8 +792,8 @@
       </section>
     </main>
 
-    <!-- ==================== MODAL 1: CREATE / EDIT STRATEGY ==================== -->
-    <div x-show="strategyModal.open" x-cloak class="fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <!-- ==================== MODAL 1: CREATE / EDIT STRATEGY (ADMIN ONLY) ==================== -->
+    <div x-show="strategyModal.open && auth.authenticated" x-cloak class="fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
       <div class="card w-full max-w-6xl max-h-[92vh] overflow-hidden flex flex-col">
         <div class="px-5 py-3.5 border-b border-[#223040] flex items-center justify-between">
           <div class="flex items-center gap-2">

@@ -884,6 +884,7 @@ class TradingEngine:
         st.position_size = res.filled_size
         st.peak_price = fill_px
         st.total_fees += res.fee
+        st.total_realized_pnl -= res.fee
         st.current_margin = max(0.0, st.current_margin - res.fee)
         st.active_order_cloid = None
         st.status = "HOLDING"
@@ -1301,6 +1302,7 @@ class TradingEngine:
         st.current_margin = max(0.0, st.current_margin + add_margin - res.fee)
         st.locked_profit += kept
         st.total_fees += res.fee
+        st.total_realized_pnl -= res.fee
         st.current_roll_count += 1
         st.active_order_cloid = None
         st.status = "HOLDING"
@@ -1431,9 +1433,10 @@ class TradingEngine:
         if not cur_px or not st.entry_price or st.position_size <= 0:
             if st.roll_mode == "ADD_ON" and st.status == "IDLE":
                 total_eq = st.initial_margin
+                total_pnl = 0.0
             else:
                 total_eq = st.current_margin + st.locked_profit
-            total_pnl = total_eq - st.initial_margin
+                total_pnl = total_eq - st.initial_margin
             total_roi = (total_pnl / st.initial_margin * 100.0) if st.initial_margin > 0 else 0.0
             return StrategyLiveMetrics(
                 current_price=cur_px,
@@ -1448,16 +1451,15 @@ class TradingEngine:
         anchor = st.roll_anchor_price or st.entry_price
         px_chg = calc_favorable_price_change_pct(st.side, anchor, cur_px)
 
-        # 1. Current Round PnL & ROE
-        if st.roll_mode == "ADD_ON":
-            round_pnl = calc_unrealized_pnl(st.side, anchor, cur_px, st.position_size)
-        else:
-            round_pnl = upnl
-        round_roe = (round_pnl / st.current_margin * 100.0) if st.current_margin > 0 else 0.0
+        # 1. Current Position / Round Floating PnL & ROE:
+        # Always measured against the open position's average entry_price so sign ALWAYS matches (entry_price vs current_price).
+        round_pnl = upnl
+        round_roe = roe_pct
 
-        # 2. Cumulative Strategy PnL & ROI (avoid double-counting unrealized PnL in ADD_ON mode)
+        # 2. Cumulative Strategy Net PnL & ROI (since initial_margin, including all realized rounds + floating PnL - all fees)
         if st.roll_mode == "ADD_ON":
-            total_pnl = st.total_realized_pnl + upnl - (st.total_fees if st.total_realized_pnl == 0 else 0.0)
+            realized_base = st.total_realized_pnl if (st.total_realized_pnl != 0 or st.total_fees == 0) else -st.total_fees
+            total_pnl = realized_base + upnl
             total_equity = st.initial_margin + total_pnl
         else:
             total_equity = st.current_margin + upnl + st.locked_profit

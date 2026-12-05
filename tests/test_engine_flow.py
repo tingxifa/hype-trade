@@ -155,14 +155,15 @@ async def test_addon_pyramiding_roll(env):
         # Verify fees are much smaller than a close-and-reopen cycle
         assert st.total_fees < 0.6
 
-    # Slight pullback after ADD_ON: cumulative stays positive, current round is slightly negative
+    # Slight pullback after ADD_ON (price 20.30 still > entry_price ~20.04):
+    # BOTH current position PnL and cumulative strategy PnL are positive, with diff == total_fees!
     paper.set_price_override("HYPE", 20.30)
     await engine.tick()
     with sf() as db:
         st = db.get(Strategy, sid)
         m = engine.compute_strategy_live_metrics(st)
-        assert m.round_pnl < 0  # below anchor 20.42
-        assert m.total_pnl > 10.0  # overall strategy still clearly profitable!
+        assert m.round_pnl > 10.0  # current_price > entry_price -> strictly positive!
+        assert m.total_pnl == pytest.approx(m.round_pnl - st.total_fees, abs=0.05)
         assert m.total_roi_pct > 5.0
 
 

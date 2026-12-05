@@ -311,12 +311,12 @@
                     <div class="text-sky-300 font-semibold" x-text="fmtPrice(st.live?.current_price)"></div>
                   </div>
                   <div class="pt-1.5 border-t border-[#1a2533]">
-                    <div class="text-slate-500 text-[10px]">当前轮次 ROE / 浮盈</div>
+                    <div class="text-slate-500 text-[10px]" x-text="st.roll_mode === 'CLOSE_REOPEN' ? '当前轮次浮盈 / ROE' : '当前持仓浮盈 / ROE'"></div>
                     <div class="font-semibold" :class="(st.live?.round_pnl || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
                          x-text="fmtSignedPct(st.live?.round_roe_pct) + ' (' + fmtSigned(st.live?.round_pnl, 2) + ')'"></div>
                   </div>
                   <div class="pt-1.5 border-t border-[#1a2533]">
-                    <div class="text-slate-500 text-[10px]">策略累计收益率 / 净盈亏</div>
+                    <div class="text-slate-500 text-[10px]">策略累计净盈亏 (含手续费)</div>
                     <div class="font-semibold" :class="(st.live?.total_pnl || 0) >= 0 ? 'text-emerald-300' : 'text-rose-400'"
                          x-text="fmtSignedPct(st.live?.total_roi_pct) + ' (' + fmtSigned(st.live?.total_pnl, 2) + ')'"></div>
                   </div>
@@ -351,10 +351,10 @@
                   </div>
                 </div>
 
-                <!-- Capital & Roll Count -->
+                <!-- Capital, Fees & Roll Count -->
                 <div class="flex items-center justify-between text-xs font-mono-num text-slate-300">
                   <div>本金 <span class="text-white font-semibold" x-text="'$' + fmtNum(st.current_margin, 2)"></span>
-                    <span class="text-slate-500" x-text="'(初始 $' + fmtNum(st.initial_margin, 0) + ')'"></span>
+                    <span class="text-slate-500" x-text="'(初始 $' + fmtNum(st.initial_margin, 0) + ' · 费 $' + fmtNum(st.total_fees, 2) + ')'"></span>
                   </div>
                   <div>已滚 <span class="text-emerald-300 font-semibold" x-text="st.current_roll_count"></span> 轮
                     <span x-show="st.max_rolls > 0" class="text-slate-500" x-text="'/' + st.max_rolls"></span>

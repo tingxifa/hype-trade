@@ -1429,9 +1429,17 @@ class TradingEngine:
         sz_dec = self._get_sz_decimals(st.symbol)
 
         if not cur_px or not st.entry_price or st.position_size <= 0:
+            if st.roll_mode == "ADD_ON" and st.status == "IDLE":
+                total_eq = st.initial_margin
+            else:
+                total_eq = st.current_margin + st.locked_profit
+            total_pnl = total_eq - st.initial_margin
+            total_roi = (total_pnl / st.initial_margin * 100.0) if st.initial_margin > 0 else 0.0
             return StrategyLiveMetrics(
                 current_price=cur_px,
-                total_equity=round(st.current_margin + st.locked_profit, 2),
+                total_pnl=round(total_pnl, 4),
+                total_roi_pct=round(total_roi, 2),
+                total_equity=round(total_eq, 2),
                 notional_value=0.0,
             )
 
@@ -1439,6 +1447,22 @@ class TradingEngine:
         roe_pct = (upnl / st.current_margin * 100.0) if st.current_margin > 0 else 0.0
         anchor = st.roll_anchor_price or st.entry_price
         px_chg = calc_favorable_price_change_pct(st.side, anchor, cur_px)
+
+        # 1. Current Round PnL & ROE
+        if st.roll_mode == "ADD_ON":
+            round_pnl = calc_unrealized_pnl(st.side, anchor, cur_px, st.position_size)
+        else:
+            round_pnl = upnl
+        round_roe = (round_pnl / st.current_margin * 100.0) if st.current_margin > 0 else 0.0
+
+        # 2. Cumulative Strategy PnL & ROI (avoid double-counting unrealized PnL in ADD_ON mode)
+        if st.roll_mode == "ADD_ON":
+            total_pnl = st.total_realized_pnl + upnl - (st.total_fees if st.total_realized_pnl == 0 else 0.0)
+            total_equity = st.initial_margin + total_pnl
+        else:
+            total_equity = st.current_margin + upnl + st.locked_profit
+            total_pnl = total_equity - st.initial_margin
+        total_roi = (total_pnl / st.initial_margin * 100.0) if st.initial_margin > 0 else 0.0
 
         next_roll = calc_next_roll_price(
             side=st.side,
@@ -1483,6 +1507,10 @@ class TradingEngine:
             current_price=round(cur_px, 6),
             unrealized_pnl=round(upnl, 4),
             unrealized_roe_pct=round(roe_pct, 2),
+            round_pnl=round(round_pnl, 4),
+            round_roe_pct=round(round_roe, 2),
+            total_pnl=round(total_pnl, 4),
+            total_roi_pct=round(total_roi, 2),
             price_change_pct=round(px_chg, 2),
             next_roll_price=next_roll,
             stop_loss_price=sl_px,
@@ -1490,7 +1518,7 @@ class TradingEngine:
             est_liq_price=round(liq_px, 4),
             roll_progress_pct=round(roll_progress, 1),
             stop_loss_progress_pct=round(sl_progress, 1),
-            total_equity=round(st.current_margin + upnl + st.locked_profit, 2),
+            total_equity=round(total_equity, 2),
             notional_value=round(st.position_size * cur_px, 2),
         )
 

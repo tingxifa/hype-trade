@@ -89,6 +89,10 @@ class StrategyLiveMetrics(BaseModel):
     current_price: float | None = None
     unrealized_pnl: float = 0.0
     unrealized_roe_pct: float = 0.0
+    round_pnl: float = 0.0
+    round_roe_pct: float = 0.0
+    total_pnl: float = 0.0
+    total_roi_pct: float = 0.0
     price_change_pct: float = 0.0
     next_roll_price: float | None = None
     stop_loss_price: float | None = None

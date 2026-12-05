@@ -87,6 +87,16 @@ async def test_close_reopen_compounding_rolls(env):
         cycles = db.scalars(select(RollCycle).where(RollCycle.strategy_id == sid)).all()
         assert len(cycles) == 3  # 2 closed rolls + 1 currently open
 
+        # Verify current-round vs cumulative strategy metrics differ accurately
+        paper.set_price_override("HYPE", 21.02)
+        await engine.tick()
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        m = engine.compute_strategy_live_metrics(st)
+        assert 0.0 < m.round_pnl < 6.0  # small current round profit
+        assert m.total_pnl > 20.0  # cumulative includes round 1 + round 2 + round 3
+        assert m.total_roi_pct > 20.0
+
 
 @pytest.mark.asyncio
 async def test_short_price_pct_roll_and_profit_skim(env):
@@ -144,6 +154,16 @@ async def test_addon_pyramiding_roll(env):
         assert st.roll_anchor_price == pytest.approx(20.42, rel=1e-2)
         # Verify fees are much smaller than a close-and-reopen cycle
         assert st.total_fees < 0.6
+
+    # Slight pullback after ADD_ON: cumulative stays positive, current round is slightly negative
+    paper.set_price_override("HYPE", 20.30)
+    await engine.tick()
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        m = engine.compute_strategy_live_metrics(st)
+        assert m.round_pnl < 0  # below anchor 20.42
+        assert m.total_pnl > 10.0  # overall strategy still clearly profitable!
+        assert m.total_roi_pct > 5.0
 
 
 @pytest.mark.asyncio

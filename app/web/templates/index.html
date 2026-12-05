@@ -300,8 +300,8 @@
                   <span class="badge" :class="statusBadgeClass(st.status)" x-text="statusLabel(st.status)"></span>
                 </div>
 
-                <!-- Price & PnL Grid -->
-                <div class="grid grid-cols-3 gap-2 text-xs font-mono-num bg-[#0d131b] p-2.5 rounded-lg border border-[#1f2c3b]">
+                <!-- Price & Dual PnL Grid (Current Round vs Strategy Cumulative) -->
+                <div class="grid grid-cols-2 gap-2 text-xs font-mono-num bg-[#0d131b] p-2.5 rounded-lg border border-[#1f2c3b]">
                   <div>
                     <div class="text-slate-500 text-[10px]">开仓均价</div>
                     <div class="text-slate-200 font-semibold" x-text="fmtPrice(st.entry_price)"></div>
@@ -310,10 +310,15 @@
                     <div class="text-slate-500 text-[10px]">当前现价</div>
                     <div class="text-sky-300 font-semibold" x-text="fmtPrice(st.live?.current_price)"></div>
                   </div>
-                  <div>
-                    <div class="text-slate-500 text-[10px]">实时 ROE / 浮盈</div>
-                    <div class="font-semibold" :class="(st.live?.unrealized_pnl || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
-                         x-text="fmtSignedPct(st.live?.unrealized_roe_pct) + ' (' + fmtSigned(st.live?.unrealized_pnl, 2) + ')'"></div>
+                  <div class="pt-1.5 border-t border-[#1a2533]">
+                    <div class="text-slate-500 text-[10px]">当前轮次 ROE / 浮盈</div>
+                    <div class="font-semibold" :class="(st.live?.round_pnl || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
+                         x-text="fmtSignedPct(st.live?.round_roe_pct) + ' (' + fmtSigned(st.live?.round_pnl, 2) + ')'"></div>
+                  </div>
+                  <div class="pt-1.5 border-t border-[#1a2533]">
+                    <div class="text-slate-500 text-[10px]">策略累计收益率 / 净盈亏</div>
+                    <div class="font-semibold" :class="(st.live?.total_pnl || 0) >= 0 ? 'text-emerald-300' : 'text-rose-400'"
+                         x-text="fmtSignedPct(st.live?.total_roi_pct) + ' (' + fmtSigned(st.live?.total_pnl, 2) + ')'"></div>
                   </div>
                 </div>
 
@@ -432,10 +437,10 @@
                     </td>
                     <td class="py-3 px-2 font-mono-num">
                       <div>当前 <span class="text-white font-semibold" x-text="'$' + fmtNum(st.current_margin, 2)"></span></div>
-                      <div :class="(st.live?.unrealized_pnl || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
-                           x-text="'浮盈 ' + fmtSigned(st.live?.unrealized_pnl, 2)"></div>
-                      <div :class="st.total_realized_pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'"
-                           x-text="'已结 ' + fmtSigned(st.total_realized_pnl, 2)"></div>
+                      <div :class="(st.live?.round_pnl || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
+                           x-text="'本轮 ' + fmtSignedPct(st.live?.round_roe_pct) + ' (' + fmtSigned(st.live?.round_pnl, 2) + ')'"></div>
+                      <div :class="(st.live?.total_pnl || 0) >= 0 ? 'text-emerald-300' : 'text-rose-300'"
+                           x-text="'累计 ' + fmtSignedPct(st.live?.total_roi_pct) + ' (' + fmtSigned(st.live?.total_pnl, 2) + ')'"></div>
                     </td>
                     <td class="py-3 px-2">
                       <span class="badge" :class="statusBadgeClass(st.status)" x-text="statusLabel(st.status)"></span>

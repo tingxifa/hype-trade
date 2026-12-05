@@ -1459,19 +1459,25 @@ class TradingEngine:
         trail_px = calc_trailing_stop_price(st.side, st.peak_price, st.trailing_stop_pct, sz_dec)
         liq_px = calc_est_liquidation_price(st.side, st.entry_price, st.leverage)
 
-        # Progress towards next roll (0 - 100%)
-        if st.trigger_type == "PRICE_PCT":
-            progress = (px_chg / st.trigger_pct * 100.0) if st.trigger_pct > 0 else 0.0
+        # Visual progress bars:
+        # - When in floating profit (upnl >= 0): roll_progress_pct is 0..100% from entry toward next_roll_price
+        # - When in floating loss (upnl < 0): stop_loss_progress_pct is 0..100% from entry toward stop_loss_price (or liq)
+        roll_progress = 0.0
+        sl_progress = 0.0
+
+        if upnl >= 0:
+            if next_roll and next_roll != st.entry_price:
+                denom = (next_roll - st.entry_price) if st.side == "LONG" else (st.entry_price - next_roll)
+                numer = (cur_px - st.entry_price) if st.side == "LONG" else (st.entry_price - cur_px)
+                if denom > 0:
+                    roll_progress = max(0.0, min(100.0, (numer / denom) * 100.0))
         else:
-            fee_rate = get_fee_rate(st.order_type)
-            if st.roll_mode == "CLOSE_REOPEN":
-                _, _, net_roe = calc_net_roe_pct(
-                    st.side, st.entry_price, cur_px, st.position_size, st.current_margin, fee_rate, "CLOSE_REOPEN"
-                )
-            else:
-                incr_pnl = calc_unrealized_pnl(st.side, anchor, cur_px, st.position_size)
-                net_roe = (incr_pnl / st.current_margin * 100.0) if st.current_margin > 0 else 0.0
-            progress = (net_roe / st.trigger_pct * 100.0) if st.trigger_pct > 0 else 0.0
+            ref_sl = sl_px if sl_px else liq_px
+            if ref_sl and ref_sl != st.entry_price:
+                denom = (st.entry_price - ref_sl) if st.side == "LONG" else (ref_sl - st.entry_price)
+                numer = (st.entry_price - cur_px) if st.side == "LONG" else (cur_px - st.entry_price)
+                if denom > 0:
+                    sl_progress = max(0.0, min(100.0, (numer / denom) * 100.0))
 
         return StrategyLiveMetrics(
             current_price=round(cur_px, 6),
@@ -1482,7 +1488,8 @@ class TradingEngine:
             stop_loss_price=sl_px,
             trailing_stop_price=trail_px,
             est_liq_price=round(liq_px, 4),
-            roll_progress_pct=round(max(-100.0, min(100.0, progress)), 1),
+            roll_progress_pct=round(roll_progress, 1),
+            stop_loss_progress_pct=round(sl_progress, 1),
             total_equity=round(st.current_margin + upnl + st.locked_profit, 2),
             notional_value=round(st.position_size * cur_px, 2),
         )

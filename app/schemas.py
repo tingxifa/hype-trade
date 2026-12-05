@@ -95,6 +95,7 @@ class StrategyLiveMetrics(BaseModel):
     trailing_stop_price: float | None = None
     est_liq_price: float | None = None
     roll_progress_pct: float = 0.0
+    stop_loss_progress_pct: float = 0.0
     total_equity: float = 0.0
     notional_value: float = 0.0
 

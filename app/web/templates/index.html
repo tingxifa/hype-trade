@@ -317,17 +317,32 @@
                   </div>
                 </div>
 
-                <!-- Roll / Stop-Loss Progress Bar -->
+                <!-- Centered Dual-Zone Progress Bar (Left Red = Stop-Loss, Center = Entry, Right Green = Next Roll) -->
                 <div>
                   <div class="flex justify-between text-[11px] font-mono-num mb-1">
                     <span class="text-rose-400" x-text="'止损: ' + (st.live?.stop_loss_price ? fmtPrice(st.live.stop_loss_price) : '无')"></span>
-                    <span class="text-slate-300" x-text="'滚仓进度 ' + fmtNum(st.live?.roll_progress_pct || 0, 1) + '%'"></span>
+                    <span :class="(st.live?.unrealized_pnl || 0) >= 0 ? 'text-emerald-300' : 'text-rose-300'"
+                          x-text="(st.live?.unrealized_pnl || 0) >= 0
+                            ? ('滚仓进度 ' + fmtNum(st.live?.roll_progress_pct || 0, 1) + '%')
+                            : ('距止损 ' + fmtNum(st.live?.stop_loss_progress_pct || 0, 1) + '%')"></span>
                     <span class="text-emerald-400" x-text="'滚仓价: ' + fmtPrice(st.live?.next_roll_price)"></span>
                   </div>
-                  <div class="w-full h-2 bg-[#0d131b] rounded-full overflow-hidden border border-[#223040]">
-                    <div class="h-full transition-all duration-200"
-                         :class="(st.live?.roll_progress_pct || 0) >= 0 ? 'bg-emerald-400' : 'bg-rose-500'"
-                         :style="'width:' + Math.min(100, Math.abs(st.live?.roll_progress_pct || 0)) + '%'"></div>
+                  <div class="relative w-full h-2.5 bg-[#0d131b] rounded-full overflow-hidden border border-[#223040] flex">
+                    <!-- Left half: Loss toward Stop-Loss (grows right-to-left from center) -->
+                    <div class="w-1/2 h-full flex justify-end border-r border-slate-500/60">
+                      <div class="h-full bg-rose-500 transition-all duration-200"
+                           :style="'width:' + Math.min(100, st.live?.stop_loss_progress_pct || 0) + '%'"></div>
+                    </div>
+                    <!-- Right half: Profit toward Next Roll (grows left-to-right from center) -->
+                    <div class="w-1/2 h-full flex justify-start">
+                      <div class="h-full bg-emerald-400 transition-all duration-200"
+                           :style="'width:' + Math.min(100, st.live?.roll_progress_pct || 0) + '%'"></div>
+                    </div>
+                  </div>
+                  <div x-show="st.roll_mode === 'ADD_ON' && st.current_roll_count > 0 && st.roll_anchor_price"
+                       class="text-[10px] text-slate-400 font-mono-num mt-1 flex justify-between">
+                    <span x-text="'上轮加仓锚定价: ' + fmtPrice(st.roll_anchor_price)"></span>
+                    <span x-text="'较锚定 ' + fmtSignedPct(st.live?.price_change_pct)"></span>
                   </div>
                 </div>
 

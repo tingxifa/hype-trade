@@ -1,0 +1,924 @@
+function hypeApp() {
+  return {
+    auth: {
+      checked: false,
+      authenticated: false,
+      username: "",
+    },
+    loginForm: {
+      username: "admin",
+      password: "",
+      loading: false,
+      error: "",
+    },
+    pwdForm: {
+      new_username: "",
+      current_password: "",
+      new_password: "",
+    },
+
+    tab: "dashboard",
+    orderSubTab: "cycles",
+    strategyFilter: "ALL",
+    logLevelFilter: "",
+    wsConnected: false,
+    ws: null,
+    wsReconnectTimer: null,
+    equityChart: null,
+
+    summary: {
+      trading_mode: "PAPER",
+      account_equity: 0,
+      available_balance: 0,
+      total_margin_used: 0,
+      unrealized_pnl: 0,
+      total_realized_pnl: 0,
+      total_fees: 0,
+      total_locked_profit: 0,
+      total_rolls: 0,
+      total_strategies: 0,
+      active_strategies: 0,
+      holding_strategies: 0,
+      hype_price: null,
+      btc_price: null,
+      eth_price: null,
+      price_overrides: {},
+      feed_status: {},
+    },
+
+    coins: [],
+    strategies: [],
+    orders: [],
+    cycles: [],
+    logs: [],
+
+    simTool: {
+      symbol: "HYPE",
+      search: "HYPE",
+      customPrice: "",
+    },
+    simCoinDropdown: false,
+
+    formCoinSearch: "HYPE",
+    formCoinDropdown: false,
+    nameManuallyEdited: false,
+
+    settingsForm: {
+      trading_mode: "PAPER",
+      paper_initial_balance: 10000,
+      testnet_account_address: "",
+      testnet_api_configured: false,
+      testnet_api_masked: "",
+      mainnet_account_address: "",
+      mainnet_api_configured: false,
+      mainnet_api_masked: "",
+      webhook_url: "",
+      webhook_type: "GENERIC",
+      telegram_chat_id: "",
+      notify_on_roll: true,
+      notify_on_stop_loss: true,
+      notify_on_error: true,
+      poll_interval_ms: 250,
+    },
+    walletInputs: {
+      testnet_api_secret_key: "",
+      mainnet_api_secret_key: "",
+    },
+    paperResetAmount: 10000,
+    connTestResult: "",
+
+    strategyModal: {
+      open: false,
+      editingId: null,
+    },
+    form: {},
+    preview: null,
+    previewTimer: null,
+
+    detailModal: {
+      open: false,
+      strategy: null,
+      cycles: [],
+    },
+
+    toast: {
+      show: false,
+      message: "",
+      type: "ok",
+    },
+
+    async init() {
+      this.resetForm();
+      await this.checkAuth();
+      if (this.auth.authenticated) {
+        await this.bootstrapApp();
+      }
+    },
+
+    async checkAuth() {
+      try {
+        const res = await fetch("/api/auth/me");
+        const data = await res.json();
+        this.auth.authenticated = Boolean(data.authenticated);
+        this.auth.username = data.username || "";
+        this.pwdForm.new_username = this.auth.username;
+      } catch (e) {
+        this.auth.authenticated = false;
+      } finally {
+        this.auth.checked = true;
+      }
+    },
+
+    async login() {
+      this.loginForm.loading = true;
+      this.loginForm.error = "";
+      try {
+        const resp = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: this.loginForm.username,
+            password: this.loginForm.password,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.loginForm.error = data.detail || "登录失败";
+          return;
+        }
+        this.auth.authenticated = true;
+        this.auth.username = data.username;
+        this.pwdForm.new_username = data.username;
+        this.loginForm.password = "";
+        await this.bootstrapApp();
+      } catch (e) {
+        this.loginForm.error = "网络异常，无法连接服务器";
+      } finally {
+        this.loginForm.loading = false;
+      }
+    },
+
+    async logout() {
+      try {
+        await fetch("/api/auth/logout", { method: "POST" });
+      } catch (e) {}
+      this.disconnectWS();
+      this.auth.authenticated = false;
+      this.auth.username = "";
+      this.strategies = [];
+      this.orders = [];
+      this.cycles = [];
+      this.logs = [];
+    },
+
+    async changePassword() {
+      if (!this.pwdForm.current_password || !this.pwdForm.new_password) {
+        this.showToast("请填写当前密码和新密码", "warn");
+        return;
+      }
+      try {
+        const res = await this.api("/api/auth/change-password", {
+          method: "POST",
+          body: JSON.stringify({
+            current_password: this.pwdForm.current_password,
+            new_username: this.pwdForm.new_username || this.auth.username,
+            new_password: this.pwdForm.new_password,
+          }),
+        });
+        this.auth.username = res.username;
+        this.pwdForm.current_password = "";
+        this.pwdForm.new_password = "";
+        this.showToast("登录账号密码已更新");
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    async bootstrapApp() {
+      await this.reloadAllEnvironmentData();
+      this.connectWS();
+    },
+
+    async reloadAllEnvironmentData() {
+      await Promise.all([
+        this.loadCoins(),
+        this.loadSummary(),
+        this.loadStrategies(),
+        this.loadSettings(),
+        this.loadCycles(),
+        this.loadOrders(),
+        this.loadLogs(),
+      ]);
+      await this.loadEquityCurve();
+    },
+
+    showToast(message, type = "ok") {
+      this.toast = { show: true, message, type };
+      clearTimeout(this._toastTimer);
+      this._toastTimer = setTimeout(() => {
+        this.toast.show = false;
+      }, 3600);
+    },
+
+    async api(url, options = {}) {
+      const resp = await fetch(url, {
+        headers: { "Content-Type": "application/json" },
+        ...options,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.status === 401) {
+        this.disconnectWS();
+        this.auth.authenticated = false;
+        throw new Error("登录会话已过期，请重新登录");
+      }
+      if (!resp.ok) {
+        throw new Error(data.detail || data.message || `HTTP ${resp.status}`);
+      }
+      return data;
+    },
+
+    disconnectWS() {
+      clearTimeout(this.wsReconnectTimer);
+      if (this.ws) {
+        this.ws.onclose = null;
+        this.ws.close();
+        this.ws = null;
+      }
+      this.wsConnected = false;
+    },
+
+    connectWS() {
+      if (!this.auth.authenticated) return;
+      this.disconnectWS();
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const wsUrl = `${proto}//${location.host}/ws/live`;
+      this.ws = new WebSocket(wsUrl);
+      this.ws.onopen = () => {
+        this.wsConnected = true;
+      };
+      this.ws.onclose = (ev) => {
+        this.wsConnected = false;
+        if (ev.code === 4401) {
+          this.auth.authenticated = false;
+          return;
+        }
+        if (this.auth.authenticated) {
+          this.wsReconnectTimer = setTimeout(() => this.connectWS(), 2000);
+        }
+      };
+      this.ws.onerror = () => {
+        this.wsConnected = false;
+      };
+      this.ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.type === "live_update") {
+            const prevMode = this.summary.trading_mode;
+            this.summary = { ...this.summary, ...msg.summary };
+            if (prevMode && msg.summary?.trading_mode && prevMode !== msg.summary.trading_mode) {
+              this.reloadAllEnvironmentData();
+              return;
+            }
+            const liveMap = msg.strategies_live || {};
+            const stateMap = msg.strategies_state || {};
+            for (const st of this.strategies) {
+              const key = String(st.id);
+              if (liveMap[key]) st.live = liveMap[key];
+              if (stateMap[key]) Object.assign(st, stateMap[key]);
+            }
+            if (Object.keys(stateMap).length !== this.strategies.length) {
+              this.loadStrategies();
+            }
+          }
+        } catch (e) {}
+      };
+    },
+
+    // ---------------- Top-Bar Environment Switching ----------------
+    async switchEnvironment(targetMode) {
+      if (targetMode === this.summary.trading_mode) return;
+      if (targetMode === "MAINNET") {
+        if (!confirm("⚠️ 警告：即将切换到 Hyperliquid 生产主网实盘 (MAINNET)！所有操作将涉及真实 USDC 资金，确认切换吗？")) {
+          return;
+        }
+      }
+      try {
+        await this.api("/api/settings", {
+          method: "PATCH",
+          body: JSON.stringify({ trading_mode: targetMode }),
+        });
+        this.showToast(`已切换至 ${this.modeLabel(targetMode)}，数据已按环境同步`);
+        if (this.equityChart) {
+          this.equityChart.destroy();
+          this.equityChart = null;
+        }
+        await this.reloadAllEnvironmentData();
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    switchTab(name) {
+      this.tab = name;
+      if (name === "dashboard") {
+        this.loadEquityCurve();
+      } else if (name === "strategies") {
+        this.loadStrategies();
+      } else if (name === "orders") {
+        this.loadCycles();
+        this.loadOrders();
+      } else if (name === "logs") {
+        this.loadLogs();
+      } else if (name === "settings") {
+        this.loadSettings();
+      }
+    },
+
+    // ---------------- Searchable Coin Combobox Helpers ----------------
+    searchCoins(query) {
+      const q = (query || "").trim().toUpperCase();
+      if (!q) return this.coins.slice(0, 40);
+      const exact = [];
+      const starts = [];
+      const contains = [];
+      for (const c of this.coins) {
+        if (c.symbol === q) exact.push(c);
+        else if (c.symbol.startsWith(q)) starts.push(c);
+        else if (c.symbol.includes(q)) contains.push(c);
+      }
+      return [...exact, ...starts, ...contains].slice(0, 40);
+    },
+
+    selectedCoinMeta() {
+      return this.coins.find((c) => c.symbol === this.form.symbol) || null;
+    },
+
+    buildDefaultStrategyName() {
+      const sym = (this.form.symbol || "HYPE").toUpperCase();
+      const lev = Number(this.form.leverage) || 5;
+      const m = Number(this.form.initial_margin) || 100;
+      const mStr = Number.isInteger(m) ? String(m) : String(Number(m.toFixed(2)));
+      return `${sym} ${lev}x ${mStr}U`;
+    },
+
+    syncAutoStrategyName() {
+      if (!this.strategyModal.editingId && !this.nameManuallyEdited) {
+        this.form.name = this.buildDefaultStrategyName();
+      }
+    },
+
+    selectFormCoin(coin) {
+      this.form.symbol = coin.symbol;
+      this.formCoinSearch = coin.symbol;
+      this.formCoinDropdown = false;
+      if (this.form.leverage > coin.max_leverage) {
+        this.form.leverage = coin.max_leverage;
+      }
+      this.syncAutoStrategyName();
+      this.onFormChange();
+    },
+
+    quickPickFormCoin(sym) {
+      const found = this.coins.find((c) => c.symbol === sym);
+      if (found) this.selectFormCoin(found);
+      else {
+        this.form.symbol = sym;
+        this.formCoinSearch = sym;
+        this.syncAutoStrategyName();
+        this.onFormChange();
+      }
+    },
+
+    selectSimCoin(sym) {
+      this.simTool.symbol = sym;
+      this.simTool.search = sym;
+      this.simCoinDropdown = false;
+    },
+
+    // ---------------- Data Loaders ----------------
+    async loadCoins() {
+      try {
+        this.coins = await this.api("/api/coins");
+        if (this.coins.length > 0 && !this.coins.find((c) => c.symbol === this.simTool.symbol)) {
+          this.simTool.symbol = this.coins[0].symbol;
+          this.simTool.search = this.coins[0].symbol;
+        }
+      } catch (e) {}
+    },
+
+    async loadSummary() {
+      try {
+        this.summary = await this.api("/api/dashboard/summary");
+      } catch (e) {}
+    },
+
+    async loadStrategies() {
+      try {
+        this.strategies = await this.api("/api/strategies");
+      } catch (e) {}
+    },
+
+    async loadOrders() {
+      try {
+        this.orders = await this.api("/api/orders?limit=150");
+      } catch (e) {}
+    },
+
+    async loadCycles() {
+      try {
+        this.cycles = await this.api("/api/cycles?limit=150");
+      } catch (e) {}
+    },
+
+    async loadLogs() {
+      try {
+        const q = this.logLevelFilter ? `?level=${this.logLevelFilter}&limit=150` : "?limit=150";
+        this.logs = await this.api(`/api/logs${q}`);
+      } catch (e) {}
+    },
+
+    async loadSettings() {
+      try {
+        const s = await this.api("/api/settings");
+        this.settingsForm = { ...this.settingsForm, ...s };
+        this.paperResetAmount = s.paper_initial_balance || 10000;
+      } catch (e) {}
+    },
+
+    async loadEquityCurve() {
+      try {
+        const rows = await this.api("/api/dashboard/equity-curve?limit=200");
+        const labels = rows.map((r) => this.fmtTime(r.timestamp));
+        const values = rows.map((r) => r.account_equity);
+        const ctx = document.getElementById("equityChart");
+        if (!ctx) return;
+
+        if (this.equityChart) {
+          this.equityChart.data.labels = labels;
+          this.equityChart.data.datasets[0].data = values;
+          this.equityChart.update("none");
+          return;
+        }
+
+        this.equityChart = new Chart(ctx, {
+          type: "line",
+          data: {
+            labels,
+            datasets: [
+              {
+                label: "账户总权益 (USDC)",
+                data: values,
+                borderColor: "#50e3c2",
+                backgroundColor: "rgba(80, 227, 194, 0.10)",
+                borderWidth: 2,
+                fill: true,
+                tension: 0.25,
+                pointRadius: 2,
+              },
+            ],
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: {
+              x: {
+                ticks: { color: "#6e8098", maxTicksLimit: 8, font: { size: 10 } },
+                grid: { color: "rgba(255,255,255,0.04)" },
+              },
+              y: {
+                ticks: { color: "#6e8098", font: { size: 11 }, callback: (v) => "$" + v },
+                grid: { color: "rgba(255,255,255,0.05)" },
+              },
+            },
+          },
+        });
+      } catch (e) {}
+    },
+
+    activeStrategies() {
+      const activeSet = new Set(["OPENING", "HOLDING", "ROLLING_CLOSE", "ROLLING_ADD", "CLOSING", "COOLDOWN"]);
+      return this.strategies.filter((s) => activeSet.has(s.status));
+    },
+
+    filteredStrategies() {
+      const activeSet = new Set(["OPENING", "HOLDING", "ROLLING_CLOSE", "ROLLING_ADD", "CLOSING", "COOLDOWN"]);
+      if (this.strategyFilter === "ACTIVE") return this.strategies.filter((s) => activeSet.has(s.status));
+      if (this.strategyFilter === "STOPPED") return this.strategies.filter((s) => !activeSet.has(s.status));
+      return this.strategies;
+    },
+
+    // ---------------- Strategy Modal ----------------
+    resetForm() {
+      this.form = {
+        name: "HYPE 5x 100U",
+        symbol: "HYPE",
+        side: "LONG",
+        margin_mode: "ISOLATED",
+        leverage: 5,
+        initial_margin: 100,
+        roll_mode: "CLOSE_REOPEN",
+        trigger_type: "NET_ROE_PCT",
+        trigger_pct: 10,
+        profit_keep_ratio: 0,
+        max_rolls: 0,
+        take_profit_equity: "",
+        order_type: "MARKET",
+        market_slippage_pct: 0.5,
+        entry_offset_pct: -0.5,
+        exit_offset_pct: 0.0,
+        limit_timeout_sec: 60,
+        limit_timeout_action: "FALLBACK_MARKET",
+        stop_loss_type: "ROE_PCT",
+        stop_loss_pct: 10,
+        trailing_stop_pct: 0,
+        max_drawdown_pct: 0,
+        on_stop_loss: "STOP",
+        cooldown_sec: 60,
+        auto_start: true,
+      };
+      this.formCoinSearch = "HYPE";
+      this.formCoinDropdown = false;
+      this.nameManuallyEdited = false;
+    },
+
+    openCreateModal() {
+      this.resetForm();
+      this.strategyModal = { open: true, editingId: null };
+      this.fetchPreview();
+    },
+
+    openEditModal(st) {
+      this.form = {
+        name: st.name,
+        symbol: st.symbol,
+        side: st.side,
+        margin_mode: st.margin_mode,
+        leverage: st.leverage,
+        initial_margin: st.initial_margin,
+        roll_mode: st.roll_mode,
+        trigger_type: st.trigger_type,
+        trigger_pct: st.trigger_pct,
+        profit_keep_ratio: st.profit_keep_ratio,
+        max_rolls: st.max_rolls,
+        take_profit_equity: st.take_profit_equity ?? "",
+        order_type: st.order_type,
+        market_slippage_pct: st.market_slippage_pct,
+        entry_offset_pct: st.entry_offset_pct,
+        exit_offset_pct: st.exit_offset_pct,
+        limit_timeout_sec: st.limit_timeout_sec,
+        limit_timeout_action: st.limit_timeout_action,
+        stop_loss_type: st.stop_loss_type,
+        stop_loss_pct: st.stop_loss_pct,
+        trailing_stop_pct: st.trailing_stop_pct,
+        max_drawdown_pct: st.max_drawdown_pct,
+        on_stop_loss: st.on_stop_loss,
+        cooldown_sec: st.cooldown_sec,
+        auto_start: false,
+      };
+      this.formCoinSearch = st.symbol;
+      this.formCoinDropdown = false;
+      this.nameManuallyEdited = true;
+      this.strategyModal = { open: true, editingId: st.id };
+      this.fetchPreview();
+    },
+
+    onFormChange() {
+      this.syncAutoStrategyName();
+      clearTimeout(this.previewTimer);
+      this.previewTimer = setTimeout(() => this.fetchPreview(), 150);
+    },
+
+    async fetchPreview() {
+      try {
+        const sym = (this.form.symbol || "HYPE").toUpperCase();
+        const coin = this.coins.find((c) => c.symbol === sym);
+        const refPrice = coin && coin.mark_price > 0 ? coin.mark_price : 20.0;
+        this.preview = await this.api("/api/strategies/preview", {
+          method: "POST",
+          body: JSON.stringify({
+            symbol: sym,
+            side: this.form.side,
+            initial_margin: Number(this.form.initial_margin) || 100,
+            leverage: Number(this.form.leverage) || 5,
+            roll_mode: this.form.roll_mode,
+            trigger_type: this.form.trigger_type,
+            trigger_pct: Number(this.form.trigger_pct) || 10,
+            profit_keep_ratio: Number(this.form.profit_keep_ratio) || 0,
+            order_type: this.form.order_type,
+            stop_loss_type: this.form.stop_loss_type,
+            stop_loss_pct: Number(this.form.stop_loss_pct) || 0,
+            reference_price: refPrice,
+          }),
+        });
+      } catch (e) {}
+    },
+
+    async submitStrategy() {
+      try {
+        // Ensure typed symbol matches a valid coin if user typed without clicking dropdown
+        if (!this.strategyModal.editingId && this.formCoinSearch) {
+          const typed = this.formCoinSearch.trim().toUpperCase();
+          if (this.coins.find((c) => c.symbol === typed)) {
+            this.form.symbol = typed;
+          }
+        }
+        const payload = { ...this.form };
+        payload.take_profit_equity =
+          payload.take_profit_equity === "" || payload.take_profit_equity === null
+            ? null
+            : Number(payload.take_profit_equity);
+
+        if (this.strategyModal.editingId) {
+          delete payload.symbol;
+          delete payload.side;
+          delete payload.auto_start;
+          await this.api(`/api/strategies/${this.strategyModal.editingId}`, {
+            method: "PATCH",
+            body: JSON.stringify(payload),
+          });
+          this.showToast("策略参数已更新");
+        } else {
+          await this.api("/api/strategies", {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+          this.showToast(payload.auto_start ? "策略已创建并启动" : "策略已创建");
+        }
+        this.strategyModal.open = false;
+        await this.loadStrategies();
+        await this.loadSummary();
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    async startStrategy(id) {
+      try {
+        await this.api(`/api/strategies/${id}/start`, { method: "POST" });
+        this.showToast("策略已启动");
+        await this.loadStrategies();
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    async pauseStrategy(id) {
+      try {
+        await this.api(`/api/strategies/${id}/pause`, { method: "POST" });
+        this.showToast("策略已暂停", "warn");
+        await this.loadStrategies();
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    async closeStrategy(id) {
+      if (!confirm("确认立即以市价平仓并停止该策略吗？")) return;
+      try {
+        await this.api(`/api/strategies/${id}/close`, { method: "POST" });
+        this.showToast("平仓指令已执行");
+        await this.loadStrategies();
+        await this.loadSummary();
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    async manualRoll(id) {
+      if (!confirm("确认按当前市价手动触发一次滚仓吗？")) return;
+      try {
+        await this.api(`/api/strategies/${id}/roll`, { method: "POST" });
+        this.showToast("手动滚仓已执行");
+        await this.loadStrategies();
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    async deleteStrategy(id) {
+      if (!confirm("确认永久删除该策略及其历史记录吗？")) return;
+      try {
+        await this.api(`/api/strategies/${id}`, { method: "DELETE" });
+        this.showToast("策略已删除");
+        await this.loadStrategies();
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    async openDetailModal(st) {
+      this.detailModal.strategy = st;
+      this.detailModal.open = true;
+      try {
+        this.detailModal.cycles = await this.api(`/api/strategies/${st.id}/cycles`);
+      } catch (e) {
+        this.detailModal.cycles = [];
+      }
+    },
+
+    async cancelOrder(cloid) {
+      try {
+        await this.api(`/api/orders/${cloid}/cancel`, { method: "POST" });
+        this.showToast("挂单已撤单");
+        await this.loadOrders();
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    // ---------------- Paper Simulator ----------------
+    async bumpSimPrice(pct) {
+      const sym = (this.simTool.symbol || this.simTool.search || "HYPE").toUpperCase();
+      const coin = this.coins.find((c) => c.symbol === sym);
+      const ov = (this.summary.price_overrides || {})[sym];
+      const base = ov || (sym === "HYPE" && this.summary.hype_price) || (coin ? coin.mark_price : 20);
+      const nextPx = Number((base * (1 + pct / 100)).toFixed(6));
+      await this.setSimPrice(sym, nextPx);
+    },
+
+    async applyCustomSimPrice() {
+      const px = Number(this.simTool.customPrice);
+      if (!px || px <= 0) {
+        this.showToast("请输入有效的正数价格", "warn");
+        return;
+      }
+      const sym = (this.simTool.symbol || this.simTool.search || "HYPE").toUpperCase();
+      await this.setSimPrice(sym, px);
+    },
+
+    async setSimPrice(symbol, price) {
+      try {
+        await this.api("/api/settings/paper/price-override", {
+          method: "POST",
+          body: JSON.stringify({ symbol, price }),
+        });
+        this.showToast(`已设定模拟价 ${symbol} = $${price}`);
+        await Promise.all([this.loadSummary(), this.loadStrategies(), this.loadCoins()]);
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    async clearSimPrice(symbol) {
+      try {
+        await this.api(`/api/settings/paper/price-override/${symbol}`, { method: "DELETE" });
+        this.showToast(`已恢复 ${symbol} 实时行情`);
+        await Promise.all([this.loadSummary(), this.loadCoins()]);
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    // ---------------- Settings & Wallets ----------------
+    async saveSettings() {
+      try {
+        const body = {
+          testnet_account_address: this.settingsForm.testnet_account_address,
+          mainnet_account_address: this.settingsForm.mainnet_account_address,
+          webhook_url: this.settingsForm.webhook_url,
+          webhook_type: this.settingsForm.webhook_type,
+          telegram_chat_id: this.settingsForm.telegram_chat_id,
+          notify_on_roll: this.settingsForm.notify_on_roll,
+          notify_on_stop_loss: this.settingsForm.notify_on_stop_loss,
+          notify_on_error: this.settingsForm.notify_on_error,
+          poll_interval_ms: Number(this.settingsForm.poll_interval_ms) || 250,
+        };
+        if (this.walletInputs.testnet_api_secret_key.trim()) {
+          body.testnet_api_secret_key = this.walletInputs.testnet_api_secret_key.trim();
+        }
+        if (this.walletInputs.mainnet_api_secret_key.trim()) {
+          body.mainnet_api_secret_key = this.walletInputs.mainnet_api_secret_key.trim();
+        }
+        const updated = await this.api("/api/settings", {
+          method: "PATCH",
+          body: JSON.stringify(body),
+        });
+        this.settingsForm = { ...this.settingsForm, ...updated };
+        this.walletInputs.testnet_api_secret_key = "";
+        this.walletInputs.mainnet_api_secret_key = "";
+        this.showToast("设置已加密保存并生效");
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    async clearWalletSecret(envName) {
+      if (!confirm(`确认清除 ${envName.toUpperCase()} 保存的 API 私钥吗？`)) return;
+      try {
+        const body = envName === "mainnet" ? { clear_mainnet_secret: true } : { clear_testnet_secret: true };
+        const updated = await this.api("/api/settings", {
+          method: "PATCH",
+          body: JSON.stringify(body),
+        });
+        this.settingsForm = { ...this.settingsForm, ...updated };
+        this.showToast("API 私钥已清除", "warn");
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    async testConnection() {
+      try {
+        const res = await this.api("/api/settings/test-connection", { method: "POST" });
+        this.connTestResult = JSON.stringify(res, null, 2);
+        this.showToast(res.message || "测试完成", res.ok ? "ok" : "error");
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    async testWebhook() {
+      try {
+        await this.saveSettings();
+        const res = await this.api("/api/settings/test-webhook", { method: "POST" });
+        this.showToast(res.message, res.ok ? "ok" : "error");
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    async resetPaperAccount() {
+      if (!confirm(`确认重置本地模拟盘余额为 $${this.paperResetAmount} 并停止当前运行中的模拟策略吗？`)) return;
+      try {
+        await this.api(`/api/settings/paper/reset?balance=${this.paperResetAmount}`, { method: "POST" });
+        this.showToast("模拟盘资金已重置");
+        await Promise.all([this.loadSummary(), this.loadStrategies()]);
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    async triggerEmergencyStop() {
+      if (!confirm(`⚠️ 一键急停将立即撤销 [${this.modeLabel(this.summary.trading_mode)}] 所有挂单并市价平掉所有持仓！确认执行吗？`)) return;
+      try {
+        const res = await this.api("/api/emergency-stop", { method: "POST" });
+        this.showToast(`急停完成：平仓 ${res.closed_strategies} 个，撤单 ${res.canceled_orders} 笔`, "warn");
+        await Promise.all([this.loadSummary(), this.loadStrategies()]);
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    // ---------------- Formatters ----------------
+    feedStatusText() {
+      const f = this.summary.feed_status || {};
+      if (f.ws_connected) {
+        return `行情源: Hyperliquid WebSocket 实时推流（已接收 ${f.ws_msg_count || 0} 帧，零 REST 限频消耗） · 检测间隔 ${this.settingsForm.poll_interval_ms || 250}ms`;
+      }
+      return `行情源: REST 兜底轮询 · 检测间隔 ${this.settingsForm.poll_interval_ms || 250}ms`;
+    },
+    modeLabel(m) {
+      if (m === "MAINNET") return "MAINNET 生产实盘";
+      if (m === "TESTNET") return "TESTNET 测试网";
+      return "PAPER 模拟盘";
+    },
+    statusLabel(s) {
+      const map = {
+        IDLE: "待启动",
+        OPENING: "开仓/挂单中",
+        HOLDING: "持仓监控中",
+        ROLLING_CLOSE: "滚仓平仓中",
+        ROLLING_ADD: "浮盈加仓中",
+        CLOSING: "平仓中",
+        COOLDOWN: "止损冷却中",
+        PAUSED: "已暂停",
+        STOPPED: "已停止",
+        ERROR: "异常暂停",
+      };
+      return map[s] || s;
+    },
+    statusBadgeClass(s) {
+      if (["HOLDING"].includes(s)) return "badge-green";
+      if (["OPENING", "ROLLING_CLOSE", "ROLLING_ADD", "CLOSING"].includes(s)) return "badge-blue";
+      if (["PAUSED", "COOLDOWN"].includes(s)) return "badge-amber";
+      if (s === "ERROR") return "badge-red";
+      return "badge-gray";
+    },
+    fmtNum(v, d = 2) {
+      if (v === null || v === undefined || isNaN(v)) return "0.00";
+      return Number(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+    },
+    fmtPrice(v, forceDec = null) {
+      if (v === null || v === undefined || isNaN(v) || Number(v) <= 0) return "-";
+      const n = Number(v);
+      const dec = forceDec !== null ? forceDec : n >= 1000 ? 2 : n >= 10 ? 4 : 5;
+      return "$" + n.toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    },
+    fmtSigned(v, d = 2) {
+      if (v === null || v === undefined || isNaN(v)) return "$0.00";
+      const n = Number(v);
+      return (n >= 0 ? "+$" : "-$") + Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+    },
+    fmtSignedPct(v) {
+      if (v === null || v === undefined || isNaN(v)) return "0.00%";
+      const n = Number(v);
+      return (n >= 0 ? "+" : "") + n.toFixed(2) + "%";
+    },
+    fmtTime(iso) {
+      if (!iso) return "-";
+      const d = new Date(iso);
+      return d.toLocaleTimeString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    },
+  };
+}

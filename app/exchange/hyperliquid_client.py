@@ -1,0 +1,349 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any
+
+from eth_account import Account
+from hyperliquid.exchange import Exchange
+from hyperliquid.info import Info
+from hyperliquid.utils import constants
+from hyperliquid.utils.types import Cloid
+
+from app.engine.calculator import DEFAULT_MAKER_FEE_RATE, DEFAULT_TAKER_FEE_RATE, round_price_hl, round_size_hl
+from app.exchange.base import AccountState, CoinMeta, ExchangeClient, OrderResult, PositionInfo
+from app.exchange.ws_feed import HyperliquidWSFeed
+
+logger = logging.getLogger(__name__)
+
+
+class HyperliquidExchangeClient(ExchangeClient):
+    """
+    Production Hyperliquid Exchange Client using official hyperliquid-python-sdk.
+    Supports TESTNET and MAINNET via API/Agent wallet (cannot withdraw funds).
+    """
+
+    def __init__(self, mode: str, account_address: str, api_secret_key: str) -> None:
+        self.mode = mode.upper()
+        self.base_url = constants.MAINNET_API_URL if self.mode == "MAINNET" else constants.TESTNET_API_URL
+        self.account_address = account_address.strip()
+        self._api_secret_key = api_secret_key.strip()
+        self._info: Info | None = None
+        self._exchange: Exchange | None = None
+        self._coins_meta: dict[str, CoinMeta] = {}
+        self._mids: dict[str, float] = {}
+        self._last_meta_fetch: float = 0.0
+        self._last_mids_fetch: float = 0.0
+        self._last_acct_fetch: float = 0.0
+        self._cached_acct: AccountState | None = None
+        self._ws_feed: HyperliquidWSFeed | None = None
+
+    def _ensure_clients(self) -> None:
+        if self._info is None:
+            self._info = Info(self.base_url, skip_ws=True)
+        if self._exchange is None and self._api_secret_key:
+            key = self._api_secret_key if self._api_secret_key.startswith("0x") else f"0x{self._api_secret_key}"
+            wallet = Account.from_key(key)
+            acct_addr = self.account_address or wallet.address
+            self.account_address = acct_addr
+            self._exchange = Exchange(wallet, base_url=self.base_url, account_address=acct_addr)
+
+    async def connect(self) -> None:
+        await asyncio.to_thread(self._ensure_clients)
+        if self._ws_feed is None:
+            self._ws_feed = HyperliquidWSFeed(testnet=(self.mode != "MAINNET"))
+        await self._ws_feed.start()
+        try:
+            await self.get_coins_meta()
+        except Exception as exc:
+            logger.warning("Initial meta fetch warning (%s): %s", self.mode, exc)
+
+    async def close(self) -> None:
+        if self._ws_feed is not None:
+            await self._ws_feed.stop()
+            self._ws_feed = None
+        self._info = None
+        self._exchange = None
+
+    def get_feed_status(self) -> dict:
+        if self._ws_feed:
+            return self._ws_feed.get_status()
+        return {"ws_connected": False, "ws_msg_count": 0, "ws_last_age_ms": None}
+
+    async def get_coins_meta(self) -> dict[str, CoinMeta]:
+        now = time.monotonic()
+        if self._coins_meta and now - self._last_meta_fetch < 300:
+            return dict(self._coins_meta)
+        await asyncio.to_thread(self._ensure_clients)
+        meta = await asyncio.to_thread(self._info.meta)
+        mids = await self.get_all_mids()
+        result: dict[str, CoinMeta] = {}
+        for item in meta.get("universe", []):
+            sym = item["name"].upper()
+            result[sym] = CoinMeta(
+                symbol=sym,
+                sz_decimals=int(item.get("szDecimals", 2)),
+                max_leverage=int(item.get("maxLeverage", 20)),
+                mark_price=mids.get(sym, 0.0),
+            )
+        self._coins_meta = result
+        self._last_meta_fetch = now
+        return dict(self._coins_meta)
+
+    async def get_all_mids(self) -> dict[str, float]:
+        if self._ws_feed and self._ws_feed.connected and self._ws_feed.mids:
+            self._mids.update(self._ws_feed.mids)
+            return dict(self._mids)
+        now = time.monotonic()
+        if self._mids and now - self._last_mids_fetch < 1.0:
+            return dict(self._mids)
+        await asyncio.to_thread(self._ensure_clients)
+        raw = await asyncio.to_thread(self._info.all_mids)
+        parsed: dict[str, float] = {}
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if k.startswith("@"):
+                    continue
+                try:
+                    parsed[k.upper()] = float(v)
+                except (ValueError, TypeError):
+                    continue
+        self._mids = parsed
+        self._last_mids_fetch = now
+        return dict(self._mids)
+
+    async def get_account_state(self, force: bool = False) -> AccountState:
+        now = time.monotonic()
+        if not force and self._cached_acct is not None and now - self._last_acct_fetch < 2.0:
+            return self._cached_acct
+        await asyncio.to_thread(self._ensure_clients)
+        if not self.account_address:
+            return AccountState(equity=0.0, available_balance=0.0, total_margin_used=0.0, unrealized_pnl=0.0)
+        state = await asyncio.to_thread(self._info.user_state, self.account_address)
+        margin_summary = state.get("marginSummary", {})
+        equity = float(margin_summary.get("accountValue", 0.0))
+        total_margin_used = float(margin_summary.get("totalMarginUsed", 0.0))
+        withdrawable = float(state.get("withdrawable", max(0.0, equity - total_margin_used)))
+
+        positions: dict[str, PositionInfo] = {}
+        total_upnl = 0.0
+        for item in state.get("assetPositions", []):
+            p = item.get("position", {})
+            szi = float(p.get("szi", 0.0))
+            if abs(szi) <= 1e-12:
+                continue
+            sym = str(p.get("coin", "")).upper()
+            side = "LONG" if szi > 0 else "SHORT"
+            entry_px = float(p.get("entryPx") or 0.0)
+            upnl = float(p.get("unrealizedPnl") or 0.0)
+            margin_used = float(p.get("marginUsed") or 0.0)
+            lev_info = p.get("leverage", {})
+            lev = int(lev_info.get("value", 1))
+            mmode = "CROSS" if lev_info.get("type") == "cross" else "ISOLATED"
+            liq_raw = p.get("liquidationPx")
+            liq_px = float(liq_raw) if liq_raw not in (None, "") else None
+            total_upnl += upnl
+            positions[sym] = PositionInfo(
+                symbol=sym,
+                side=side,
+                size=abs(szi),
+                entry_price=entry_px,
+                margin_used=margin_used,
+                unrealized_pnl=upnl,
+                leverage=lev,
+                margin_mode=mmode,
+                liquidation_price=liq_px,
+            )
+
+        acct = AccountState(
+            equity=equity,
+            available_balance=withdrawable,
+            total_margin_used=total_margin_used,
+            unrealized_pnl=total_upnl,
+            positions=positions,
+        )
+        self._cached_acct = acct
+        self._last_acct_fetch = time.monotonic()
+        return acct
+
+    async def set_leverage(self, symbol: str, leverage: int, margin_mode: str) -> None:
+        await asyncio.to_thread(self._ensure_clients)
+        if self._exchange is None:
+            raise RuntimeError("未配置 HL_API_SECRET_KEY，无法执行实盘杠杆设置")
+        is_cross = margin_mode.upper() == "CROSS"
+        res = await asyncio.to_thread(self._exchange.update_leverage, leverage, symbol.upper(), is_cross)
+        if isinstance(res, dict) and res.get("status") != "ok":
+            logger.warning("update_leverage response for %s: %s", symbol, res)
+
+    def _parse_order_response(self, cloid: str, res: Any, is_maker: bool) -> OrderResult:
+        if not isinstance(res, dict) or res.get("status") != "ok":
+            return OrderResult(cloid=cloid, status="FAILED", error_message=str(res))
+        statuses = res.get("response", {}).get("data", {}).get("statuses", [])
+        if not statuses:
+            return OrderResult(cloid=cloid, status="FAILED", error_message="Empty order status response")
+        st = statuses[0]
+        if "error" in st:
+            return OrderResult(cloid=cloid, status="FAILED", error_message=str(st["error"]))
+        if "filled" in st:
+            f = st["filled"]
+            sz = float(f.get("totalSz", 0.0))
+            px = float(f.get("avgPx", 0.0))
+            oid = str(f.get("oid", ""))
+            fee = sz * px * (DEFAULT_MAKER_FEE_RATE if is_maker else DEFAULT_TAKER_FEE_RATE)
+            return OrderResult(
+                cloid=cloid,
+                exchange_oid=oid,
+                status="FILLED",
+                filled_size=sz,
+                avg_fill_price=px,
+                fee=fee,
+            )
+        if "resting" in st:
+            oid = str(st["resting"].get("oid", ""))
+            return OrderResult(cloid=cloid, exchange_oid=oid, status="OPEN")
+        return OrderResult(cloid=cloid, status="FAILED", error_message=f"Unknown status: {st}")
+
+    async def place_market_order(
+        self,
+        symbol: str,
+        is_buy: bool,
+        size: float,
+        reduce_only: bool,
+        slippage_pct: float,
+        cloid: str,
+    ) -> OrderResult:
+        await asyncio.to_thread(self._ensure_clients)
+        if self._exchange is None:
+            return OrderResult(cloid=cloid, status="FAILED", error_message="未配置 HL_API_SECRET_KEY，无法下单")
+        sym = symbol.upper()
+        meta_map = await self.get_coins_meta()
+        meta = meta_map.get(sym, CoinMeta(symbol=sym, sz_decimals=2, max_leverage=20))
+        mids = await self.get_all_mids()
+        mid = mids.get(sym)
+        if not mid or mid <= 0:
+            return OrderResult(cloid=cloid, status="FAILED", error_message=f"无法获取 {sym} 市价")
+
+        sz = round_size_hl(size, meta.sz_decimals)
+        if sz <= 0:
+            return OrderResult(cloid=cloid, status="FAILED", error_message="下单数量过小，截断后为 0")
+
+        slip = slippage_pct / 100.0
+        limit_px = round_price_hl(mid * (1.0 + slip) if is_buy else mid * (1.0 - slip), meta.sz_decimals)
+        hl_cloid = Cloid.from_str(cloid)
+        order_type = {"limit": {"tif": "Ioc"}}
+
+        res = await asyncio.to_thread(
+            self._exchange.order,
+            sym,
+            is_buy,
+            sz,
+            limit_px,
+            order_type,
+            reduce_only,
+            hl_cloid,
+        )
+        return self._parse_order_response(cloid, res, is_maker=False)
+
+    async def place_limit_order(
+        self,
+        symbol: str,
+        is_buy: bool,
+        size: float,
+        limit_price: float,
+        reduce_only: bool,
+        cloid: str,
+    ) -> OrderResult:
+        await asyncio.to_thread(self._ensure_clients)
+        if self._exchange is None:
+            return OrderResult(cloid=cloid, status="FAILED", error_message="未配置 HL_API_SECRET_KEY，无法下单")
+        sym = symbol.upper()
+        meta_map = await self.get_coins_meta()
+        meta = meta_map.get(sym, CoinMeta(symbol=sym, sz_decimals=2, max_leverage=20))
+        sz = round_size_hl(size, meta.sz_decimals)
+        lpx = round_price_hl(limit_price, meta.sz_decimals)
+        if sz <= 0:
+            return OrderResult(cloid=cloid, status="FAILED", error_message="下单数量过小，截断后为 0")
+
+        hl_cloid = Cloid.from_str(cloid)
+        order_type = {"limit": {"tif": "Gtc"}}
+        res = await asyncio.to_thread(
+            self._exchange.order,
+            sym,
+            is_buy,
+            sz,
+            lpx,
+            order_type,
+            reduce_only,
+            hl_cloid,
+        )
+        return self._parse_order_response(cloid, res, is_maker=True)
+
+    async def check_order_status(
+        self, symbol: str, cloid: str, exchange_oid: str | None = None
+    ) -> OrderResult:
+        await asyncio.to_thread(self._ensure_clients)
+        if not self.account_address:
+            return OrderResult(cloid=cloid, status="FAILED", error_message="未配置主钱包地址")
+        hl_cloid = Cloid.from_str(cloid)
+        res = await asyncio.to_thread(self._info.query_order_by_cloid, self.account_address, hl_cloid)
+        if not isinstance(res, dict) or res.get("status") != "order":
+            return OrderResult(cloid=cloid, exchange_oid=exchange_oid, status="CANCELED")
+        order_wrap = res.get("order", {})
+        status_str = str(order_wrap.get("status", "")).lower()
+        order_obj = order_wrap.get("order", {})
+        oid = str(order_obj.get("oid", exchange_oid or ""))
+        orig_sz = float(order_obj.get("origSz", 0.0))
+        rem_sz = float(order_obj.get("sz", 0.0))
+        filled_sz = max(0.0, orig_sz - rem_sz)
+        limit_px = float(order_obj.get("limitPx", 0.0))
+
+        if status_str == "filled":
+            fee = filled_sz * limit_px * DEFAULT_MAKER_FEE_RATE
+            return OrderResult(
+                cloid=cloid,
+                exchange_oid=oid,
+                status="FILLED",
+                filled_size=filled_sz if filled_sz > 0 else orig_sz,
+                avg_fill_price=limit_px,
+                fee=fee,
+            )
+        if status_str == "open":
+            return OrderResult(cloid=cloid, exchange_oid=oid, status="OPEN", filled_size=filled_sz)
+        return OrderResult(cloid=cloid, exchange_oid=oid, status="CANCELED", filled_size=filled_sz)
+
+    async def cancel_order(
+        self, symbol: str, cloid: str, exchange_oid: str | None = None
+    ) -> bool:
+        await asyncio.to_thread(self._ensure_clients)
+        if self._exchange is None:
+            return False
+        hl_cloid = Cloid.from_str(cloid)
+        res = await asyncio.to_thread(self._exchange.cancel_by_cloid, symbol.upper(), hl_cloid)
+        return isinstance(res, dict) and res.get("status") == "ok"
+
+    async def test_connection(self) -> dict:
+        try:
+            await asyncio.to_thread(self._ensure_clients)
+            meta = await self.get_coins_meta()
+            mids = await self.get_all_mids()
+            acct = await self.get_account_state(force=True) if self.account_address else None
+            ws_st = self.get_feed_status()
+            return {
+                "ok": True,
+                "mode": self.mode,
+                "account_address": self.account_address,
+                "signer_ready": self._exchange is not None,
+                "ws_connected": ws_st.get("ws_connected", False),
+                "ws_msg_count": ws_st.get("ws_msg_count", 0),
+                "coins_loaded": len(meta),
+                "hype_price": mids.get("HYPE"),
+                "equity": acct.equity if acct else None,
+                "message": f"Hyperliquid {self.mode} 连接成功（{'WS实时流' if ws_st.get('ws_connected') else 'REST'}）",
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "mode": self.mode,
+                "message": f"连接失败: {exc}",
+            }

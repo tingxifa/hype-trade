@@ -1,0 +1,1101 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hype-Trade | Hyperliquid 自动滚仓交易终端</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body x-data="hypeApp()" x-init="init()" class="min-h-screen flex flex-col">
+
+  <!-- Toast Notification -->
+  <div x-show="toast.show" x-cloak
+       class="fixed top-4 right-4 z-50 px-4 py-3 rounded-xl shadow-2xl border text-sm font-medium transition-all"
+       :class="toast.type === 'error' ? 'bg-red-950/95 border-red-500/50 text-red-200' : (toast.type === 'warn' ? 'bg-amber-950/95 border-amber-500/50 text-amber-200' : 'bg-emerald-950/95 border-emerald-500/50 text-emerald-200')">
+    <span x-text="toast.message"></span>
+  </div>
+
+  <!-- ==================== LOGIN GATE ==================== -->
+  <div x-show="auth.checked && !auth.authenticated" x-cloak
+       class="min-h-screen flex items-center justify-center p-4 bg-[#0b0f14]">
+    <div class="card w-full max-w-md p-7 space-y-5 shadow-2xl">
+      <div class="flex items-center gap-3">
+        <div class="w-11 h-11 rounded-xl bg-emerald-400/15 border border-emerald-400/40 flex items-center justify-center text-emerald-300 font-black text-xl">H</div>
+        <div>
+          <div class="text-lg font-bold tracking-wide">HYPE·TRADE</div>
+          <div class="text-xs text-slate-400">Hyperliquid 自动滚仓交易终端 · 安全登录</div>
+        </div>
+      </div>
+
+      <form @submit.prevent="login()" class="space-y-4">
+        <div>
+          <label class="text-xs text-slate-400 block mb-1">管理员账号</label>
+          <input type="text" x-model="loginForm.username" autocomplete="username" required
+                 class="input-dark py-2.5" placeholder="请输入用户名" />
+        </div>
+        <div>
+          <label class="text-xs text-slate-400 block mb-1">登录密码</label>
+          <input type="password" x-model="loginForm.password" autocomplete="current-password" required
+                 class="input-dark py-2.5" placeholder="请输入密码" />
+        </div>
+        <div x-show="loginForm.error" class="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/35 text-rose-300 text-xs" x-text="loginForm.error"></div>
+        <button type="submit" :disabled="loginForm.loading" class="btn-primary w-full py-2.5 text-sm">
+          <span x-text="loginForm.loading ? '验证中...' : '登录交易终端'"></span>
+        </button>
+      </form>
+
+      <div class="text-[11px] text-slate-500 pt-2 border-t border-[#1e2a38] leading-relaxed">
+        首次默认账号 <span class="font-mono-num text-slate-300">admin</span> / <span class="font-mono-num text-slate-300">hype123456</span>（可通过 <span class="font-mono-num">.env</span> 或登录后在「系统设置」修改密码）。
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MAIN AUTHENTICATED APP ==================== -->
+  <div x-show="auth.checked && auth.authenticated" x-cloak class="min-h-screen flex flex-col">
+
+    <!-- Top Navigation Bar -->
+    <header class="border-b border-[#223040] bg-[#0e141c]/95 backdrop-blur sticky top-0 z-30">
+      <div class="max-w-[1580px] mx-auto px-4 min-h-14 py-2 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <div class="flex items-center gap-2">
+            <div class="w-8 h-8 rounded-lg bg-emerald-400/15 border border-emerald-400/40 flex items-center justify-center text-emerald-300 font-black text-sm">H</div>
+            <div>
+              <div class="text-sm font-bold tracking-wide leading-tight">HYPE·TRADE</div>
+              <div class="text-[10px] text-slate-400 leading-tight">Hyperliquid 自动滚仓</div>
+            </div>
+          </div>
+
+          <!-- Instant 3-Way Environment Switcher -->
+          <div class="flex items-center bg-[#0a0f15] border border-[#223040] rounded-lg p-0.5 text-xs font-semibold">
+            <button @click="switchEnvironment('PAPER')"
+                    class="px-2.5 py-1 rounded-md transition"
+                    :class="summary.trading_mode === 'PAPER' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40' : 'text-slate-400 hover:text-slate-200'">
+              模拟盘
+            </button>
+            <button @click="switchEnvironment('TESTNET')"
+                    class="px-2.5 py-1 rounded-md transition"
+                    :class="summary.trading_mode === 'TESTNET' ? 'bg-amber-500/20 text-amber-300 border border-amber-400/40' : 'text-slate-400 hover:text-slate-200'">
+              测试网
+            </button>
+            <button @click="switchEnvironment('MAINNET')"
+                    class="px-2.5 py-1 rounded-md transition"
+                    :class="summary.trading_mode === 'MAINNET' ? 'bg-rose-500/20 text-rose-300 border border-rose-400/40' : 'text-slate-400 hover:text-slate-200'">
+              生产实盘
+            </button>
+          </div>
+
+          <!-- Live Ticker & WS Stream Status -->
+          <div class="hidden xl:flex items-center gap-3 text-xs font-mono-num text-slate-300 pl-3 border-l border-[#223040]">
+            <div class="flex items-center gap-1.5" :title="feedStatusText()">
+              <span class="pulse-dot" :class="wsConnected ? 'online' : 'offline'"></span>
+              <span class="text-[10px] px-1.5 py-0.5 rounded bg-[#14202d] text-emerald-300"
+                    x-text="summary.feed_status?.ws_connected ? 'WS 实时' : 'REST'"></span>
+              <span class="text-slate-400">HYPE</span>
+              <span class="text-emerald-300 font-semibold" x-text="fmtPrice(summary.hype_price)"></span>
+            </div>
+            <div><span class="text-slate-400">BTC</span> <span x-text="fmtPrice(summary.btc_price, 1)"></span></div>
+            <div><span class="text-slate-400">ETH</span> <span x-text="fmtPrice(summary.eth_price, 2)"></span></div>
+          </div>
+        </div>
+
+        <!-- Nav Tabs -->
+        <nav class="flex items-center gap-1">
+          <button @click="switchTab('dashboard')" class="tab-btn" :class="tab === 'dashboard' && 'active'">总览仪表盘</button>
+          <button @click="switchTab('strategies')" class="tab-btn" :class="tab === 'strategies' && 'active'">
+            策略管理 <span class="ml-1 text-[11px] opacity-75" x-text="'(' + strategies.length + ')'"></span>
+          </button>
+          <button @click="switchTab('orders')" class="tab-btn" :class="tab === 'orders' && 'active'">订单与滚仓</button>
+          <button @click="switchTab('logs')" class="tab-btn" :class="tab === 'logs' && 'active'">系统日志</button>
+          <button @click="switchTab('settings')" class="tab-btn" :class="tab === 'settings' && 'active'">系统设置</button>
+        </nav>
+
+        <!-- Global Actions & Account -->
+        <div class="flex items-center gap-2">
+          <button @click="openCreateModal()" class="btn-primary flex items-center gap-1">
+            <span>＋ 新建策略</span>
+          </button>
+          <button @click="triggerEmergencyStop()" class="btn-danger" title="立即撤单并市价全平当前环境所有持仓策略">
+            一键急停
+          </button>
+          <button @click="logout()" class="btn-ghost text-xs text-slate-400 hover:text-white" :title="'退出登录 (' + auth.username + ')'">
+            <span x-text="auth.username"></span> · 退出
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Environment Banner (Mainnet / Testnet reminder) -->
+    <div x-show="summary.trading_mode !== 'PAPER'"
+         class="text-center text-xs py-1.5 font-medium border-b"
+         :class="summary.trading_mode === 'MAINNET' ? 'bg-rose-950/60 border-rose-500/30 text-rose-200' : 'bg-amber-950/50 border-amber-500/30 text-amber-200'">
+      <span x-show="summary.trading_mode === 'MAINNET'">⚠️ 当前处于 <b>Hyperliquid 生产主网实盘 (MAINNET)</b> 环境，所有策略与资金均为真实资产。</span>
+      <span x-show="summary.trading_mode === 'TESTNET'">🧪 当前处于 <b>Hyperliquid 测试网 (TESTNET)</b> 环境，所有页面数据已自动隔离至测试网。</span>
+    </div>
+
+    <!-- Main Content -->
+    <main class="max-w-[1580px] w-full mx-auto px-4 py-5 flex-1">
+
+      <!-- ==================== TAB 1: DASHBOARD ==================== -->
+      <section x-show="tab === 'dashboard'" x-cloak class="space-y-5">
+        <!-- KPI Cards -->
+        <div class="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+          <div class="card p-4">
+            <div class="flex items-center justify-between text-xs text-slate-400">
+              <span>账户总权益 (USDC)</span>
+              <span class="font-mono-num text-[10px]" x-text="summary.trading_mode"></span>
+            </div>
+            <div class="text-2xl font-bold font-mono-num mt-1" x-text="'$' + fmtNum(summary.account_equity, 2)"></div>
+            <div class="text-xs text-slate-400 mt-1 font-mono-num">
+              已用保证金 <span class="text-slate-200" x-text="'$' + fmtNum(summary.total_margin_used, 2)"></span>
+            </div>
+          </div>
+          <div class="card p-4">
+            <div class="text-xs text-slate-400">可用保证金 (USDC)</div>
+            <div class="text-2xl font-bold font-mono-num mt-1 text-sky-300" x-text="'$' + fmtNum(summary.available_balance, 2)"></div>
+            <div class="text-xs text-slate-400 mt-1 font-mono-num">
+              抽水锁定利润 <span class="text-emerald-300" x-text="'$' + fmtNum(summary.total_locked_profit, 2)"></span>
+            </div>
+          </div>
+          <div class="card p-4">
+            <div class="text-xs text-slate-400">实时未实现盈亏</div>
+            <div class="text-2xl font-bold font-mono-num mt-1"
+                 :class="summary.unrealized_pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'"
+                 x-text="fmtSigned(summary.unrealized_pnl, 2)"></div>
+            <div class="text-xs text-slate-400 mt-1">
+              持仓策略 <span class="text-slate-200 font-mono-num" x-text="summary.holding_strategies"></span> 个
+            </div>
+          </div>
+          <div class="card p-4">
+            <div class="text-xs text-slate-400">累计已实现净盈亏</div>
+            <div class="text-2xl font-bold font-mono-num mt-1"
+                 :class="summary.total_realized_pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'"
+                 x-text="fmtSigned(summary.total_realized_pnl, 2)"></div>
+            <div class="text-xs text-slate-400 mt-1 font-mono-num">
+              累计手续费 <span class="text-amber-300" x-text="'$' + fmtNum(summary.total_fees, 4)"></span>
+            </div>
+          </div>
+          <div class="card p-4">
+            <div class="text-xs text-slate-400">活跃策略 / 累计滚仓</div>
+            <div class="text-2xl font-bold font-mono-num mt-1">
+              <span class="text-emerald-300" x-text="summary.active_strategies"></span>
+              <span class="text-slate-500 text-lg">/</span>
+              <span class="text-slate-200 text-lg" x-text="summary.total_strategies"></span>
+            </div>
+            <div class="text-xs text-slate-400 mt-1 font-mono-num">
+              总成功滚仓 <span class="text-emerald-300 font-semibold" x-text="summary.total_rolls"></span> 次
+            </div>
+          </div>
+        </div>
+
+        <!-- Chart + Paper Simulator Panel -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="card p-4" :class="summary.trading_mode === 'PAPER' ? 'lg:col-span-8' : 'lg:col-span-12'">
+            <div class="flex items-center justify-between mb-3">
+              <div>
+                <h2 class="text-sm font-semibold">账户净值走势 <span class="text-xs text-slate-400 font-normal" x-text="'(' + modeLabel(summary.trading_mode) + ')'"></span></h2>
+                <p class="text-xs text-slate-400" x-text="feedStatusText()"></p>
+              </div>
+              <button @click="loadEquityCurve()" class="btn-ghost text-xs">刷新曲线</button>
+            </div>
+            <div class="h-60 relative">
+              <canvas id="equityChart"></canvas>
+            </div>
+          </div>
+
+          <!-- Paper Trading Price Simulator (Only visible in PAPER mode) -->
+          <div x-show="summary.trading_mode === 'PAPER'" class="card p-4 lg:col-span-4 flex flex-col justify-between">
+            <div>
+              <div class="flex items-center justify-between mb-2">
+                <h2 class="text-sm font-semibold text-emerald-300">模拟盘行情演练台</h2>
+                <span class="badge badge-green">PAPER 专属</span>
+              </div>
+              <p class="text-xs text-slate-400 mb-3">
+                可一键推动模拟价格，实时验证 <b>滚仓复利 / 限价偏移成交 / 反向止损</b>。
+              </p>
+              <div class="grid grid-cols-2 gap-2 mb-3">
+                <!-- Searchable Coin Combobox for Simulator -->
+                <div class="relative" @click.outside="simCoinDropdown = false">
+                  <label class="text-[11px] text-slate-400 block mb-1">检索币种</label>
+                  <input type="text"
+                         x-model="simTool.search"
+                         @focus="simCoinDropdown = true"
+                         @input="simCoinDropdown = true"
+                         placeholder="输入如 HYPE / BTC"
+                         class="input-dark font-mono-num uppercase" />
+                  <div x-show="simCoinDropdown" x-cloak
+                       class="absolute left-0 right-0 mt-1 max-h-48 overflow-y-auto custom-scroll bg-[#0d131b] border border-[#2b3c50] rounded-lg shadow-2xl z-30">
+                    <template x-for="c in searchCoins(simTool.search)" :key="c.symbol">
+                      <button type="button" @click="selectSimCoin(c.symbol)"
+                              class="w-full px-2.5 py-1.5 text-left text-xs hover:bg-emerald-400/15 flex items-center justify-between font-mono-num">
+                        <span class="font-bold text-white" x-text="c.symbol"></span>
+                        <span class="text-slate-400" x-text="fmtPrice(c.mark_price)"></span>
+                      </button>
+                    </template>
+                  </div>
+                </div>
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">指定目标价 (USD)</label>
+                  <input type="number" step="any" x-model="simTool.customPrice" placeholder="如 23.5" class="input-dark font-mono-num" />
+                </div>
+              </div>
+              <div class="grid grid-cols-4 gap-1.5 mb-2">
+                <button @click="bumpSimPrice(-10)" class="btn-danger text-xs py-1.5">-10%</button>
+                <button @click="bumpSimPrice(-2)" class="btn-danger text-xs py-1.5">-2%</button>
+                <button @click="bumpSimPrice(-0.5)" class="btn-ghost text-xs py-1.5 text-rose-300">-0.5%</button>
+                <button @click="bumpSimPrice(0.5)" class="btn-ghost text-xs py-1.5 text-emerald-300">+0.5%</button>
+              </div>
+              <div class="grid grid-cols-3 gap-1.5 mb-3">
+                <button @click="bumpSimPrice(2)" class="btn-ghost text-xs py-1.5 text-emerald-300 border-emerald-500/30">+2%</button>
+                <button @click="bumpSimPrice(2.2)" class="btn-ghost text-xs py-1.5 text-emerald-300 border-emerald-500/30">+2.2%</button>
+                <button @click="bumpSimPrice(5)" class="btn-ghost text-xs py-1.5 text-emerald-300 border-emerald-500/30">+5%</button>
+              </div>
+              <div class="flex gap-2">
+                <button @click="applyCustomSimPrice()" class="btn-primary flex-1 text-xs">设定该模拟价</button>
+                <button @click="clearSimPrice(simTool.symbol)" class="btn-ghost text-xs">恢复真实行情</button>
+              </div>
+            </div>
+
+            <div x-show="Object.keys(summary.price_overrides || {}).length > 0" class="mt-3 pt-3 border-t border-[#223040]">
+              <div class="text-[11px] text-amber-300 mb-1">当前手动锁定价格：</div>
+              <div class="flex flex-wrap gap-1.5">
+                <template x-for="(px, sym) in (summary.price_overrides || {})" :key="sym">
+                  <span class="badge badge-amber font-mono-num cursor-pointer" @click="clearSimPrice(sym)" title="点击恢复实时行情">
+                    <span x-text="sym + ': $' + px + ' ×'"></span>
+                  </span>
+                </template>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Active Strategies Real-Time Monitor Cards -->
+        <div class="card p-4">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-sm font-semibold">活跃策略实时监控 <span class="text-xs text-slate-400 font-normal" x-text="'[' + modeLabel(summary.trading_mode) + ']'"></span></h2>
+            <button @click="switchTab('strategies')" class="text-xs text-emerald-300 hover:underline">查看全部策略 →</button>
+          </div>
+
+          <template x-if="activeStrategies().length === 0">
+            <div class="py-10 text-center text-slate-400 text-sm">
+              当前环境暂无运行中的策略。点击右上角 <button @click="openCreateModal()" class="text-emerald-300 underline">＋ 新建策略</button> 开始自动交易。
+            </div>
+          </template>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+            <template x-for="st in activeStrategies()" :key="st.id">
+              <div class="panel-inset p-4 flex flex-col gap-3">
+                <div class="flex items-start justify-between gap-2">
+                  <div>
+                    <div class="flex items-center gap-2">
+                      <span class="font-bold text-base" x-text="st.symbol"></span>
+                      <span class="badge" :class="st.side === 'LONG' ? 'badge-green' : 'badge-red'" x-text="st.side === 'LONG' ? '做多' : '做空'"></span>
+                      <span class="badge badge-blue font-mono-num" x-text="st.leverage + 'x ' + (st.margin_mode === 'ISOLATED' ? '逐仓' : '全仓')"></span>
+                      <span class="badge badge-gray" x-text="st.roll_mode === 'CLOSE_REOPEN' ? '平仓重开' : '浮盈加仓'"></span>
+                    </div>
+                    <div class="text-xs text-slate-400 mt-1" x-text="st.name"></div>
+                  </div>
+                  <span class="badge" :class="statusBadgeClass(st.status)" x-text="statusLabel(st.status)"></span>
+                </div>
+
+                <!-- Price & PnL Grid -->
+                <div class="grid grid-cols-3 gap-2 text-xs font-mono-num bg-[#0d131b] p-2.5 rounded-lg border border-[#1f2c3b]">
+                  <div>
+                    <div class="text-slate-500 text-[10px]">开仓均价</div>
+                    <div class="text-slate-200 font-semibold" x-text="fmtPrice(st.entry_price)"></div>
+                  </div>
+                  <div>
+                    <div class="text-slate-500 text-[10px]">当前现价</div>
+                    <div class="text-sky-300 font-semibold" x-text="fmtPrice(st.live?.current_price)"></div>
+                  </div>
+                  <div>
+                    <div class="text-slate-500 text-[10px]">实时 ROE / 浮盈</div>
+                    <div class="font-semibold" :class="(st.live?.unrealized_pnl || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
+                         x-text="fmtSignedPct(st.live?.unrealized_roe_pct) + ' (' + fmtSigned(st.live?.unrealized_pnl, 2) + ')'"></div>
+                  </div>
+                </div>
+
+                <!-- Roll / Stop-Loss Progress Bar -->
+                <div>
+                  <div class="flex justify-between text-[11px] font-mono-num mb-1">
+                    <span class="text-rose-400" x-text="'止损: ' + (st.live?.stop_loss_price ? fmtPrice(st.live.stop_loss_price) : '无')"></span>
+                    <span class="text-slate-300" x-text="'滚仓进度 ' + fmtNum(st.live?.roll_progress_pct || 0, 1) + '%'"></span>
+                    <span class="text-emerald-400" x-text="'滚仓价: ' + fmtPrice(st.live?.next_roll_price)"></span>
+                  </div>
+                  <div class="w-full h-2 bg-[#0d131b] rounded-full overflow-hidden border border-[#223040]">
+                    <div class="h-full transition-all duration-200"
+                         :class="(st.live?.roll_progress_pct || 0) >= 0 ? 'bg-emerald-400' : 'bg-rose-500'"
+                         :style="'width:' + Math.min(100, Math.abs(st.live?.roll_progress_pct || 0)) + '%'"></div>
+                  </div>
+                </div>
+
+                <!-- Capital & Roll Count -->
+                <div class="flex items-center justify-between text-xs font-mono-num text-slate-300">
+                  <div>本金 <span class="text-white font-semibold" x-text="'$' + fmtNum(st.current_margin, 2)"></span>
+                    <span class="text-slate-500" x-text="'(初始 $' + fmtNum(st.initial_margin, 0) + ')'"></span>
+                  </div>
+                  <div>已滚 <span class="text-emerald-300 font-semibold" x-text="st.current_roll_count"></span> 轮
+                    <span x-show="st.max_rolls > 0" class="text-slate-500" x-text="'/' + st.max_rolls"></span>
+                  </div>
+                </div>
+
+                <!-- Quick Actions -->
+                <div class="flex items-center gap-1.5 pt-2 border-t border-[#223040]">
+                  <button @click="openDetailModal(st)" class="btn-ghost text-xs flex-1">滚仓链路</button>
+                  <button @click="manualRoll(st.id)" x-show="st.status === 'HOLDING'" class="btn-ghost text-xs text-emerald-300">立即滚仓</button>
+                  <button @click="pauseStrategy(st.id)" class="btn-ghost text-xs text-amber-300">暂停</button>
+                  <button @click="closeStrategy(st.id)" class="btn-danger text-xs">平仓</button>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: STRATEGIES ==================== -->
+      <section x-show="tab === 'strategies'" x-cloak class="space-y-4">
+        <div class="card p-4">
+          <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div class="flex items-center gap-2">
+              <h2 class="text-base font-semibold">策略列表 <span class="text-xs text-slate-400 font-normal" x-text="'(' + modeLabel(summary.trading_mode) + ')'"></span></h2>
+              <div class="flex gap-1 ml-2">
+                <button @click="strategyFilter='ALL'" class="btn-ghost text-xs" :class="strategyFilter==='ALL' && 'border-emerald-400 text-emerald-300'">全部</button>
+                <button @click="strategyFilter='ACTIVE'" class="btn-ghost text-xs" :class="strategyFilter==='ACTIVE' && 'border-emerald-400 text-emerald-300'">运行中</button>
+                <button @click="strategyFilter='STOPPED'" class="btn-ghost text-xs" :class="strategyFilter==='STOPPED' && 'border-emerald-400 text-emerald-300'">已停止/待命</button>
+              </div>
+            </div>
+            <button @click="openCreateModal()" class="btn-primary text-xs">＋ 新建滚仓策略</button>
+          </div>
+
+          <div class="overflow-x-auto custom-scroll">
+            <table class="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr class="border-b border-[#223040] text-slate-400">
+                  <th class="py-2.5 px-2">策略 / 交易对</th>
+                  <th class="py-2.5 px-2">仓位配置</th>
+                  <th class="py-2.5 px-2">滚仓规则</th>
+                  <th class="py-2.5 px-2">下单与止损</th>
+                  <th class="py-2.5 px-2">价格 / 触发</th>
+                  <th class="py-2.5 px-2">本金 / 盈亏</th>
+                  <th class="py-2.5 px-2">状态</th>
+                  <th class="py-2.5 px-2 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[#1c2735]">
+                <template x-for="st in filteredStrategies()" :key="st.id">
+                  <tr class="hover:bg-white/[0.02]">
+                    <td class="py-3 px-2">
+                      <div class="font-semibold text-sm text-white" x-text="st.name"></div>
+                      <div class="flex items-center gap-1.5 mt-1">
+                        <span class="font-mono-num font-bold text-emerald-300" x-text="st.symbol"></span>
+                        <span class="badge" :class="st.side === 'LONG' ? 'badge-green' : 'badge-red'" x-text="st.side === 'LONG' ? '做多' : '做空'"></span>
+                        <span class="text-slate-500 font-mono-num" x-text="'#' + st.id"></span>
+                      </div>
+                    </td>
+                    <td class="py-3 px-2 font-mono-num">
+                      <div><span class="text-sky-300 font-semibold" x-text="st.leverage + 'x'"></span> · <span x-text="st.margin_mode === 'ISOLATED' ? '逐仓' : '全仓'"></span></div>
+                      <div class="text-slate-400 mt-0.5" x-text="'初始 $' + fmtNum(st.initial_margin, 2)"></div>
+                    </td>
+                    <td class="py-3 px-2">
+                      <div x-text="st.roll_mode === 'CLOSE_REOPEN' ? '平仓复利重开' : '浮盈加仓'"></div>
+                      <div class="text-slate-400 font-mono-num mt-0.5"
+                           x-text="(st.trigger_type === 'PRICE_PCT' ? '价格变动 +' : '净ROE +') + st.trigger_pct + '% | 抽水 ' + Math.round(st.profit_keep_ratio * 100) + '%'"></div>
+                      <div class="text-emerald-300 font-mono-num mt-0.5" x-text="'已滚 ' + st.current_roll_count + (st.max_rolls > 0 ? '/' + st.max_rolls : '') + ' 轮'"></div>
+                    </td>
+                    <td class="py-3 px-2">
+                      <div x-text="st.order_type === 'MARKET' ? '市价单 (IOC)' : ('限价偏移 ' + st.entry_offset_pct + '% / ' + st.exit_offset_pct + '%')"></div>
+                      <div class="text-rose-300 font-mono-num mt-0.5"
+                           x-text="st.stop_loss_type === 'NONE' ? '无固定止损' : ('止损: ' + (st.stop_loss_type === 'ROE_PCT' ? 'ROE -' : '反向价格 -') + st.stop_loss_pct + '%')"></div>
+                      <div x-show="st.trailing_stop_pct > 0" class="text-amber-300 font-mono-num" x-text="'移动止损: ' + st.trailing_stop_pct + '%'"></div>
+                    </td>
+                    <td class="py-3 px-2 font-mono-num">
+                      <div>现价 <span class="text-sky-300" x-text="fmtPrice(st.live?.current_price)"></span></div>
+                      <div class="text-slate-400">均价 <span x-text="fmtPrice(st.entry_price)"></span></div>
+                      <div class="text-emerald-400">下轮 <span x-text="fmtPrice(st.live?.next_roll_price)"></span></div>
+                    </td>
+                    <td class="py-3 px-2 font-mono-num">
+                      <div>当前 <span class="text-white font-semibold" x-text="'$' + fmtNum(st.current_margin, 2)"></span></div>
+                      <div :class="(st.live?.unrealized_pnl || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
+                           x-text="'浮盈 ' + fmtSigned(st.live?.unrealized_pnl, 2)"></div>
+                      <div :class="st.total_realized_pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'"
+                           x-text="'已结 ' + fmtSigned(st.total_realized_pnl, 2)"></div>
+                    </td>
+                    <td class="py-3 px-2">
+                      <span class="badge" :class="statusBadgeClass(st.status)" x-text="statusLabel(st.status)"></span>
+                      <div x-show="st.last_error" class="text-[11px] text-rose-400 mt-1 max-w-[160px] truncate" :title="st.last_error" x-text="st.last_error"></div>
+                    </td>
+                    <td class="py-3 px-2 text-right">
+                      <div class="inline-flex flex-wrap justify-end gap-1">
+                        <button x-show="['IDLE','PAUSED','STOPPED','ERROR'].includes(st.status)" @click="startStrategy(st.id)" class="btn-primary text-xs px-2.5 py-1">启动</button>
+                        <button x-show="['OPENING','HOLDING','ROLLING_CLOSE','ROLLING_ADD','COOLDOWN'].includes(st.status)" @click="pauseStrategy(st.id)" class="btn-ghost text-xs px-2.5 py-1 text-amber-300">暂停</button>
+                        <button x-show="st.position_size > 0" @click="closeStrategy(st.id)" class="btn-danger text-xs px-2.5 py-1">平仓</button>
+                        <button @click="openDetailModal(st)" class="btn-ghost text-xs px-2.5 py-1">详情</button>
+                        <button @click="openEditModal(st)" class="btn-ghost text-xs px-2.5 py-1">编辑</button>
+                        <button x-show="!['OPENING','HOLDING','ROLLING_CLOSE','ROLLING_ADD','CLOSING'].includes(st.status) && st.position_size <= 0"
+                                @click="deleteStrategy(st.id)" class="btn-ghost text-xs px-2 py-1 text-rose-400">删</button>
+                      </div>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <div x-show="filteredStrategies().length === 0" class="py-10 text-center text-slate-400 text-sm">
+              当前环境与筛选条件下无策略记录
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: ORDERS & ROLL CYCLES ==================== -->
+      <section x-show="tab === 'orders'" x-cloak class="space-y-4">
+        <div class="card p-4">
+          <div class="flex items-center justify-between mb-4">
+            <div class="flex items-center gap-2">
+              <button @click="orderSubTab='cycles'; loadCycles()" class="tab-btn" :class="orderSubTab==='cycles' && 'active'">滚仓轮次记录</button>
+              <button @click="orderSubTab='orders'; loadOrders()" class="tab-btn" :class="orderSubTab==='orders' && 'active'">交易所订单流水</button>
+              <span class="badge badge-gray ml-1" x-text="modeLabel(summary.trading_mode)"></span>
+            </div>
+            <button @click="orderSubTab==='cycles' ? loadCycles() : loadOrders()" class="btn-ghost text-xs">刷新</button>
+          </div>
+
+          <!-- Roll Cycles Table -->
+          <div x-show="orderSubTab === 'cycles'" class="overflow-x-auto custom-scroll">
+            <table class="w-full text-left text-xs font-mono-num">
+              <thead>
+                <tr class="border-b border-[#223040] text-slate-400 font-sans">
+                  <th class="py-2 px-2">策略ID</th>
+                  <th class="py-2 px-2">轮次</th>
+                  <th class="py-2 px-2">模式 / 方向</th>
+                  <th class="py-2 px-2">投入本金</th>
+                  <th class="py-2 px-2">开仓价</th>
+                  <th class="py-2 px-2">平仓/加仓价</th>
+                  <th class="py-2 px-2">数量</th>
+                  <th class="py-2 px-2">毛盈亏</th>
+                  <th class="py-2 px-2">手续费</th>
+                  <th class="py-2 px-2">净盈亏</th>
+                  <th class="py-2 px-2">抽水锁定</th>
+                  <th class="py-2 px-2">结单原因</th>
+                  <th class="py-2 px-2">时间</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[#1c2735]">
+                <template x-for="c in cycles" :key="c.id">
+                  <tr class="hover:bg-white/[0.02]">
+                    <td class="py-2.5 px-2 text-slate-400" x-text="'#' + c.strategy_id"></td>
+                    <td class="py-2.5 px-2 font-semibold text-emerald-300" x-text="'第 ' + c.round_no + ' 轮'"></td>
+                    <td class="py-2.5 px-2 font-sans">
+                      <span class="badge" :class="c.side === 'LONG' ? 'badge-green' : 'badge-red'" x-text="c.side + ' ' + c.leverage + 'x'"></span>
+                      <span class="text-slate-400 ml-1" x-text="c.roll_mode === 'CLOSE_REOPEN' ? '重开' : '加仓'"></span>
+                    </td>
+                    <td class="py-2.5 px-2" x-text="'$' + fmtNum(c.margin_used, 2)"></td>
+                    <td class="py-2.5 px-2" x-text="fmtPrice(c.entry_price)"></td>
+                    <td class="py-2.5 px-2" x-text="c.exit_price ? fmtPrice(c.exit_price) : '-'"></td>
+                    <td class="py-2.5 px-2" x-text="fmtNum(c.size, 4)"></td>
+                    <td class="py-2.5 px-2" :class="c.gross_pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'" x-text="fmtSigned(c.gross_pnl, 2)"></td>
+                    <td class="py-2.5 px-2 text-amber-300" x-text="'$' + fmtNum(c.fee, 4)"></td>
+                    <td class="py-2.5 px-2 font-semibold" :class="c.net_pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'" x-text="fmtSigned(c.net_pnl, 2)"></td>
+                    <td class="py-2.5 px-2 text-sky-300" x-text="'$' + fmtNum(c.profit_locked, 2)"></td>
+                    <td class="py-2.5 px-2 font-sans"><span class="badge badge-gray" x-text="c.close_reason"></span></td>
+                    <td class="py-2.5 px-2 text-slate-400" x-text="fmtTime(c.opened_at)"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <div x-show="cycles.length === 0" class="py-10 text-center text-slate-400 text-sm">当前环境暂无滚仓轮次记录</div>
+          </div>
+
+          <!-- Orders Table -->
+          <div x-show="orderSubTab === 'orders'" class="overflow-x-auto custom-scroll">
+            <table class="w-full text-left text-xs font-mono-num">
+              <thead>
+                <tr class="border-b border-[#223040] text-slate-400 font-sans">
+                  <th class="py-2 px-2">时间</th>
+                  <th class="py-2 px-2">策略</th>
+                  <th class="py-2 px-2">币种 / 方向</th>
+                  <th class="py-2 px-2">动作 / 类型</th>
+                  <th class="py-2 px-2">委托价 / 成交价</th>
+                  <th class="py-2 px-2">数量 / 已成</th>
+                  <th class="py-2 px-2">手续费</th>
+                  <th class="py-2 px-2">状态</th>
+                  <th class="py-2 px-2 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[#1c2735]">
+                <template x-for="o in orders" :key="o.id">
+                  <tr class="hover:bg-white/[0.02]">
+                    <td class="py-2.5 px-2 text-slate-400" x-text="fmtTime(o.created_at)"></td>
+                    <td class="py-2.5 px-2" x-text="o.strategy_id ? ('#' + o.strategy_id) : '-'"></td>
+                    <td class="py-2.5 px-2">
+                      <span class="font-bold text-white" x-text="o.symbol"></span>
+                      <span class="badge ml-1" :class="o.side === 'BUY' ? 'badge-green' : 'badge-red'" x-text="o.side"></span>
+                    </td>
+                    <td class="py-2.5 px-2 font-sans">
+                      <span x-text="o.action"></span> · <span class="text-slate-400" x-text="o.order_type"></span>
+                    </td>
+                    <td class="py-2.5 px-2">
+                      <span class="text-slate-400" x-text="o.limit_price ? fmtPrice(o.limit_price) : '市价'"></span>
+                      <span> / </span>
+                      <span class="text-emerald-300" x-text="o.avg_fill_price ? fmtPrice(o.avg_fill_price) : '-'"></span>
+                    </td>
+                    <td class="py-2.5 px-2" x-text="fmtNum(o.size, 4) + ' / ' + fmtNum(o.filled_size, 4)"></td>
+                    <td class="py-2.5 px-2 text-amber-300" x-text="'$' + fmtNum(o.fee, 4)"></td>
+                    <td class="py-2.5 px-2">
+                      <span class="badge"
+                            :class="o.status==='FILLED' ? 'badge-green' : (o.status==='OPEN' ? 'badge-blue' : (o.status==='FAILED' ? 'badge-red' : 'badge-gray'))"
+                            x-text="o.status"></span>
+                    </td>
+                    <td class="py-2.5 px-2 text-right">
+                      <button x-show="o.status === 'OPEN'" @click="cancelOrder(o.cloid)" class="btn-danger text-xs px-2 py-0.5">撤单</button>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <div x-show="orders.length === 0" class="py-10 text-center text-slate-400 text-sm">当前环境暂无订单记录</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: LOGS ==================== -->
+      <section x-show="tab === 'logs'" x-cloak class="card p-4">
+        <div class="flex items-center justify-between mb-3">
+          <div class="flex items-center gap-2">
+            <h2 class="text-base font-semibold">系统与交易运行日志 <span class="text-xs text-slate-400 font-normal" x-text="'(' + modeLabel(summary.trading_mode) + ')'"></span></h2>
+            <select x-model="logLevelFilter" @change="loadLogs()" class="input-dark w-32 text-xs">
+              <option value="">全部级别</option>
+              <option value="INFO">INFO</option>
+              <option value="WARN">WARN</option>
+              <option value="ERROR">ERROR</option>
+            </select>
+          </div>
+          <button @click="loadLogs()" class="btn-ghost text-xs">刷新日志</button>
+        </div>
+        <div class="space-y-1.5 max-h-[650px] overflow-y-auto custom-scroll font-mono-num text-xs">
+          <template x-for="log in logs" :key="log.id">
+            <div class="flex items-start gap-2.5 p-2 rounded-lg bg-[#0d131b] border border-[#1a2533]">
+              <span class="text-slate-500 shrink-0" x-text="fmtTime(log.created_at)"></span>
+              <span class="badge shrink-0"
+                    :class="log.level==='ERROR' ? 'badge-red' : (log.level==='WARN' ? 'badge-amber' : 'badge-blue')"
+                    x-text="log.level"></span>
+              <span class="text-sky-300 shrink-0" x-text="log.event_type"></span>
+              <span x-show="log.strategy_id" class="text-slate-400 shrink-0" x-text="'[策略#' + log.strategy_id + ']'"></span>
+              <span class="text-slate-200 font-sans break-all" x-text="log.message"></span>
+            </div>
+          </template>
+          <div x-show="logs.length === 0" class="py-10 text-center text-slate-400 font-sans text-sm">当前环境暂无日志记录</div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 5: SETTINGS ==================== -->
+      <section x-show="tab === 'settings'" x-cloak class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <!-- Left: API Wallet & Engine Configuration -->
+        <div class="card p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <h2 class="text-base font-semibold">Hyperliquid API 钱包配置与状态</h2>
+            <span class="badge"
+                  :class="summary.trading_mode === 'MAINNET' ? 'badge-red' : (summary.trading_mode === 'TESTNET' ? 'badge-amber' : 'badge-green')"
+                  x-text="'当前: ' + modeLabel(summary.trading_mode)"></span>
+          </div>
+
+          <p class="text-xs text-slate-400 leading-relaxed">
+            支持直接在此分别配置 <b>测试网 (TESTNET)</b> 与 <b>生产实盘 (MAINNET)</b> 的 API Wallet（Agent 钱包，仅交易权限、无提币权限）。私钥采用加密方式存储于本地 SQLite，保存后不会明文回显。
+          </p>
+
+          <!-- Testnet Wallet Box -->
+          <div class="panel-inset p-3.5 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-semibold text-amber-300">TESTNET 测试网 API 钱包</span>
+              <span class="badge" :class="settingsForm.testnet_api_configured ? 'badge-green' : 'badge-gray'"
+                    x-text="settingsForm.testnet_api_configured ? ('已配置 ' + settingsForm.testnet_api_masked) : '未配置'"></span>
+            </div>
+            <div>
+              <label class="text-[11px] text-slate-400 block mb-1">主钱包地址 (0x...)</label>
+              <input type="text" x-model="settingsForm.testnet_account_address" placeholder="0x..." class="input-dark font-mono-num" />
+            </div>
+            <div class="flex gap-2 items-end">
+              <div class="flex-1">
+                <label class="text-[11px] text-slate-400 block mb-1">API Wallet 私钥（留空保持不变）</label>
+                <input type="password" x-model="walletInputs.testnet_api_secret_key" autocomplete="off"
+                       :placeholder="settingsForm.testnet_api_configured ? '已加密保存，如需替换请输入新私钥' : '输入 0x 开头的 API 钱包私钥'"
+                       class="input-dark font-mono-num" />
+              </div>
+              <button x-show="settingsForm.testnet_api_configured" @click="clearWalletSecret('testnet')" class="btn-danger text-xs py-2 shrink-0">清除密钥</button>
+            </div>
+          </div>
+
+          <!-- Mainnet Wallet Box -->
+          <div class="panel-inset p-3.5 space-y-2.5 border-rose-500/20">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-semibold text-rose-300">MAINNET 生产实盘 API 钱包</span>
+              <span class="badge" :class="settingsForm.mainnet_api_configured ? 'badge-green' : 'badge-gray'"
+                    x-text="settingsForm.mainnet_api_configured ? ('已配置 ' + settingsForm.mainnet_api_masked) : '未配置'"></span>
+            </div>
+            <div>
+              <label class="text-[11px] text-slate-400 block mb-1">主钱包地址 (0x...)</label>
+              <input type="text" x-model="settingsForm.mainnet_account_address" placeholder="0x..." class="input-dark font-mono-num" />
+            </div>
+            <div class="flex gap-2 items-end">
+              <div class="flex-1">
+                <label class="text-[11px] text-slate-400 block mb-1">API Wallet 私钥（留空保持不变）</label>
+                <input type="password" x-model="walletInputs.mainnet_api_secret_key" autocomplete="off"
+                       :placeholder="settingsForm.mainnet_api_configured ? '已加密保存，如需替换请输入新私钥' : '输入 0x 开头的 API 钱包私钥'"
+                       class="input-dark font-mono-num" />
+              </div>
+              <button x-show="settingsForm.mainnet_api_configured" @click="clearWalletSecret('mainnet')" class="btn-danger text-xs py-2 shrink-0">清除密钥</button>
+            </div>
+          </div>
+
+          <!-- Engine Speed & Paper Reset -->
+          <div class="grid grid-cols-2 gap-3 pt-1">
+            <div>
+              <label class="text-xs text-slate-400 block mb-1">引擎策略检测间隔 (ms)</label>
+              <input type="number" min="100" max="10000" step="50" x-model.number="settingsForm.poll_interval_ms" class="input-dark font-mono-num" />
+              <div class="text-[10px] text-slate-500 mt-0.5">行情走 WS 实时推流，推荐 200~300ms</div>
+            </div>
+            <div>
+              <label class="text-xs text-slate-400 block mb-1">模拟盘重置金额 (USDC)</label>
+              <div class="flex gap-2">
+                <input type="number" min="10" step="100" x-model.number="paperResetAmount" class="input-dark font-mono-num" />
+                <button @click="resetPaperAccount()" class="btn-ghost text-xs shrink-0">重置</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex gap-2 pt-1">
+            <button @click="saveSettings()" class="btn-primary">保存钱包与引擎配置</button>
+            <button @click="testConnection()" class="btn-ghost">测试当前环境连接</button>
+          </div>
+
+          <div x-show="connTestResult" class="p-3 rounded-lg bg-[#0d131b] border border-[#263547] text-xs font-mono-num text-slate-300 whitespace-pre-wrap" x-text="connTestResult"></div>
+        </div>
+
+        <!-- Right: Webhook + Account Security -->
+        <div class="space-y-4">
+          <!-- Notification Webhook -->
+          <div class="card p-5 space-y-4">
+            <h2 class="text-base font-semibold">消息通知告警 (Webhook)</h2>
+            <p class="text-xs text-slate-400">支持 Telegram Bot、飞书群机器人、钉钉群机器人及自定义 HTTP Webhook。</p>
+
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="text-xs text-slate-400 block mb-1">通知渠道类型</label>
+                <select x-model="settingsForm.webhook_type" class="input-dark">
+                  <option value="GENERIC">自定义 Webhook</option>
+                  <option value="FEISHU">飞书群机器人</option>
+                  <option value="DINGTALK">钉钉群机器人</option>
+                  <option value="TELEGRAM">Telegram Bot</option>
+                </select>
+              </div>
+              <div x-show="settingsForm.webhook_type === 'TELEGRAM'">
+                <label class="text-xs text-slate-400 block mb-1">Telegram Chat ID</label>
+                <input type="text" x-model="settingsForm.telegram_chat_id" placeholder="例如 123456789" class="input-dark font-mono-num" />
+              </div>
+            </div>
+
+            <div>
+              <label class="text-xs text-slate-400 block mb-1">Webhook URL</label>
+              <input type="text" x-model="settingsForm.webhook_url" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." class="input-dark font-mono-num" />
+            </div>
+
+            <div class="flex flex-wrap gap-5 text-xs">
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" x-model="settingsForm.notify_on_roll" class="accent-emerald-400" />
+                <span>每次滚仓成功推送</span>
+              </label>
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" x-model="settingsForm.notify_on_stop_loss" class="accent-emerald-400" />
+                <span>触发止损/强平推送</span>
+              </label>
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" x-model="settingsForm.notify_on_error" class="accent-emerald-400" />
+                <span>异常报错推送</span>
+              </label>
+            </div>
+
+            <div class="flex gap-2">
+              <button @click="saveSettings()" class="btn-primary">保存通知配置</button>
+              <button @click="testWebhook()" class="btn-ghost">发送测试消息</button>
+            </div>
+          </div>
+
+          <!-- Account Password Management -->
+          <div class="card p-5 space-y-3.5">
+            <h2 class="text-base font-semibold">管理员登录安全设置</h2>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label class="text-xs text-slate-400 block mb-1">管理员用户名</label>
+                <input type="text" x-model="pwdForm.new_username" class="input-dark" :placeholder="auth.username" />
+              </div>
+              <div>
+                <label class="text-xs text-slate-400 block mb-1">当前密码</label>
+                <input type="password" x-model="pwdForm.current_password" class="input-dark" placeholder="输入旧密码" />
+              </div>
+              <div>
+                <label class="text-xs text-slate-400 block mb-1">新密码 (至少6位)</label>
+                <input type="password" x-model="pwdForm.new_password" class="input-dark" placeholder="输入新密码" />
+              </div>
+            </div>
+            <div class="flex justify-between items-center pt-1">
+              <span class="text-[11px] text-slate-500">密码经 scrypt 加盐哈希存储，Cookie 为 HttpOnly 签名会话。</span>
+              <button @click="changePassword()" class="btn-primary text-xs">修改账号密码</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== MODAL 1: CREATE / EDIT STRATEGY ==================== -->
+    <div x-show="strategyModal.open" x-cloak class="fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="card w-full max-w-6xl max-h-[92vh] overflow-hidden flex flex-col">
+        <div class="px-5 py-3.5 border-b border-[#223040] flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <h3 class="text-base font-bold" x-text="strategyModal.editingId ? '编辑滚仓策略 #' + strategyModal.editingId : '新建自动滚仓策略'"></h3>
+            <span class="badge"
+                  :class="summary.trading_mode === 'MAINNET' ? 'badge-red' : (summary.trading_mode === 'TESTNET' ? 'badge-amber' : 'badge-green')"
+                  x-text="modeLabel(summary.trading_mode)"></span>
+          </div>
+          <button @click="strategyModal.open = false" class="text-slate-400 hover:text-white text-xl leading-none">&times;</button>
+        </div>
+
+        <div class="p-5 overflow-y-auto custom-scroll grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <!-- Left: Form -->
+          <div class="lg:col-span-7 space-y-4">
+            <!-- Group 1: Basic -->
+            <div class="panel-inset p-3.5 space-y-3">
+              <div class="text-xs font-semibold text-emerald-300">1. 基础仓位配置</div>
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div class="col-span-2 sm:col-span-1">
+                  <label class="text-[11px] text-slate-400 block mb-1">策略名称 (自动生成，可改)</label>
+                  <input type="text" x-model="form.name" @input="nameManuallyEdited = form.name.trim().length > 0" class="input-dark font-mono-num" placeholder="如 HYPE 5x 100U" />
+                </div>
+
+                <!-- Searchable Coin Combobox -->
+                <div class="relative" @click.outside="formCoinDropdown = false">
+                  <label class="text-[11px] text-slate-400 block mb-1">
+                    交易对 (输入检索)
+                    <span class="text-emerald-300 font-mono-num ml-1" x-text="selectedCoinMeta() ? ('最高 ' + selectedCoinMeta().max_leverage + 'x') : ''"></span>
+                  </label>
+                  <input type="text"
+                         x-model="formCoinSearch"
+                         :disabled="!!strategyModal.editingId"
+                         @focus="formCoinDropdown = true"
+                         @input="formCoinDropdown = true"
+                         placeholder="搜索如 HYPE / BTC / SOL"
+                         class="input-dark font-mono-num uppercase" />
+                  <div x-show="formCoinDropdown && !strategyModal.editingId" x-cloak
+                       class="absolute left-0 right-0 mt-1 max-h-56 overflow-y-auto custom-scroll bg-[#0d131b] border border-[#2b3c50] rounded-lg shadow-2xl z-30">
+                    <template x-for="c in searchCoins(formCoinSearch)" :key="c.symbol">
+                      <button type="button" @click="selectFormCoin(c)"
+                              class="w-full px-2.5 py-2 text-left text-xs hover:bg-emerald-400/15 flex items-center justify-between font-mono-num border-b border-[#182330] last:border-0">
+                        <div>
+                          <span class="font-bold text-white" x-text="c.symbol"></span>
+                          <span class="text-[10px] text-slate-400 ml-1" x-text="c.max_leverage + 'x'"></span>
+                        </div>
+                        <span class="text-emerald-300" x-text="fmtPrice(c.mark_price)"></span>
+                      </button>
+                    </template>
+                    <div x-show="searchCoins(formCoinSearch).length === 0" class="px-3 py-3 text-center text-xs text-slate-500">无匹配币种</div>
+                  </div>
+                  <!-- Quick chips -->
+                  <div x-show="!strategyModal.editingId" class="flex flex-wrap gap-1 mt-1.5">
+                    <template x-for="q in ['HYPE','BTC','ETH','SOL','SUI']" :key="q">
+                      <button type="button" @click="quickPickFormCoin(q)"
+                              class="text-[10px] px-1.5 py-0.5 rounded border font-mono-num transition"
+                              :class="form.symbol === q ? 'border-emerald-400 text-emerald-300 bg-emerald-400/10' : 'border-[#263547] text-slate-400 hover:text-white'"
+                              x-text="q"></button>
+                    </template>
+                  </div>
+                </div>
+
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">方向</label>
+                  <div class="grid grid-cols-2 gap-1">
+                    <button type="button" :disabled="!!strategyModal.editingId" @click="form.side='LONG'; onFormChange()"
+                            class="py-1.5 rounded-lg text-xs font-semibold border"
+                            :class="form.side==='LONG' ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300' : 'border-[#263547] text-slate-400'">做多 LONG</button>
+                    <button type="button" :disabled="!!strategyModal.editingId" @click="form.side='SHORT'; onFormChange()"
+                            class="py-1.5 rounded-lg text-xs font-semibold border"
+                            :class="form.side==='SHORT' ? 'bg-rose-500/20 border-rose-400 text-rose-300' : 'border-[#263547] text-slate-400'">做空 SHORT</button>
+                  </div>
+                </div>
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">初始本金 (USDC)</label>
+                  <input type="number" step="any" min="1" x-model.number="form.initial_margin" @input="onFormChange()" class="input-dark font-mono-num" />
+                </div>
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">杠杆倍数 (x)</label>
+                  <input type="number" min="1" :max="selectedCoinMeta()?.max_leverage || 50" x-model.number="form.leverage" @input="onFormChange()" class="input-dark font-mono-num" />
+                </div>
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">保证金模式</label>
+                  <select x-model="form.margin_mode" @change="onFormChange()" class="input-dark">
+                    <option value="ISOLATED">逐仓 (Isolated 推荐)</option>
+                    <option value="CROSS">全仓 (Cross)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <!-- Group 2: Rolling Rules -->
+            <div class="panel-inset p-3.5 space-y-3">
+              <div class="text-xs font-semibold text-emerald-300">2. 滚仓规则</div>
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">滚仓执行模式</label>
+                  <select x-model="form.roll_mode" @change="onFormChange()" class="input-dark">
+                    <option value="CLOSE_REOPEN">平仓复利重开 (一轮一结)</option>
+                    <option value="ADD_ON">浮盈加仓 (省90%手续费)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">滚仓触发基准</label>
+                  <select x-model="form.trigger_type" @change="onFormChange()" class="input-dark">
+                    <option value="NET_ROE_PCT">净收益率 ROE % (扣费)</option>
+                    <option value="PRICE_PCT">价格顺向涨跌幅 %</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1" x-text="form.trigger_type==='PRICE_PCT' ? '每涨/跌多少%滚仓' : '净收益达多少%滚仓'"></label>
+                  <input type="number" step="0.1" min="0.1" x-model.number="form.trigger_pct" @input="onFormChange()" class="input-dark font-mono-num" />
+                </div>
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">利润抽水锁定比例 (0~0.95)</label>
+                  <input type="number" step="0.05" min="0" max="0.95" x-model.number="form.profit_keep_ratio" @input="onFormChange()" class="input-dark font-mono-num" />
+                </div>
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">最大滚仓次数 (0=无限)</label>
+                  <input type="number" min="0" x-model.number="form.max_rolls" class="input-dark font-mono-num" />
+                </div>
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">总权益止盈目标 (可选)</label>
+                  <input type="number" step="any" min="0" x-model="form.take_profit_equity" placeholder="如 300" class="input-dark font-mono-num" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Group 3: Order Execution -->
+            <div class="panel-inset p-3.5 space-y-3">
+              <div class="text-xs font-semibold text-emerald-300">3. 下单方式（市价 / 限价偏移）</div>
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">下单模式</label>
+                  <select x-model="form.order_type" @change="onFormChange()" class="input-dark">
+                    <option value="MARKET">市价单 (IOC 瞬间成交)</option>
+                    <option value="LIMIT_OFFSET">限价偏移单 (±X% 挂单)</option>
+                  </select>
+                </div>
+                <div x-show="form.order_type === 'MARKET'">
+                  <label class="text-[11px] text-slate-400 block mb-1">最大滑点保护 (%)</label>
+                  <input type="number" step="0.1" min="0.05" max="10" x-model.number="form.market_slippage_pct" class="input-dark font-mono-num" />
+                </div>
+                <template x-if="form.order_type === 'LIMIT_OFFSET'">
+                  <div>
+                    <label class="text-[11px] text-slate-400 block mb-1">开仓/加仓价格偏移 (%)</label>
+                    <input type="number" step="0.1" x-model.number="form.entry_offset_pct" class="input-dark font-mono-num" />
+                  </div>
+                </template>
+                <template x-if="form.order_type === 'LIMIT_OFFSET'">
+                  <div>
+                    <label class="text-[11px] text-slate-400 block mb-1">滚仓平仓偏移 (%)</label>
+                    <input type="number" step="0.1" x-model.number="form.exit_offset_pct" class="input-dark font-mono-num" />
+                  </div>
+                </template>
+                <template x-if="form.order_type === 'LIMIT_OFFSET'">
+                  <div>
+                    <label class="text-[11px] text-slate-400 block mb-1">挂单超时时间 (秒, 0=一直等)</label>
+                    <input type="number" min="0" x-model.number="form.limit_timeout_sec" class="input-dark font-mono-num" />
+                  </div>
+                </template>
+                <template x-if="form.order_type === 'LIMIT_OFFSET'">
+                  <div class="col-span-2">
+                    <label class="text-[11px] text-slate-400 block mb-1">超时未成交处理</label>
+                    <select x-model="form.limit_timeout_action" class="input-dark">
+                      <option value="FALLBACK_MARKET">撤单并自动转市价成交（防踏空）</option>
+                      <option value="CANCEL_RETRY">撤单并按最新市价重新挂偏移单</option>
+                      <option value="WAIT">不撤单，继续挂单等待</option>
+                    </select>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <!-- Group 4: Reverse Stop-Loss & Risk -->
+            <div class="panel-inset p-3.5 space-y-3">
+              <div class="text-xs font-semibold text-rose-400">4. 反向止损与风控保护</div>
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">反向止损模式</label>
+                  <select x-model="form.stop_loss_type" @change="onFormChange()" class="input-dark">
+                    <option value="ROE_PCT">按保证金亏损 ROE %</option>
+                    <option value="PRICE_PCT">按价格反向波动 %</option>
+                    <option value="NONE">不设固定止损</option>
+                  </select>
+                </div>
+                <div x-show="form.stop_loss_type !== 'NONE'">
+                  <label class="text-[11px] text-slate-400 block mb-1" x-text="form.stop_loss_type==='ROE_PCT' ? '亏损达多少%止损' : '反向波动多少%止损'"></label>
+                  <input type="number" step="0.5" min="0.1" x-model.number="form.stop_loss_pct" @input="onFormChange()" class="input-dark font-mono-num" />
+                </div>
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">移动止损回撤 % (0=关)</label>
+                  <input type="number" step="0.5" min="0" x-model.number="form.trailing_stop_pct" class="input-dark font-mono-num" />
+                </div>
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">总权益最大回撤 % (0=关)</label>
+                  <input type="number" step="1" min="0" max="95" x-model.number="form.max_drawdown_pct" class="input-dark font-mono-num" />
+                </div>
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">触发止损后动作</label>
+                  <select x-model="form.on_stop_loss" class="input-dark">
+                    <option value="STOP">停止策略（推荐）</option>
+                    <option value="COOLDOWN_REOPEN">冷却后用剩余本金重开</option>
+                  </select>
+                </div>
+                <div x-show="form.on_stop_loss === 'COOLDOWN_REOPEN'">
+                  <label class="text-[11px] text-slate-400 block mb-1">冷却时长 (秒)</label>
+                  <input type="number" min="5" x-model.number="form.cooldown_sec" class="input-dark font-mono-num" />
+                </div>
+              </div>
+            </div>
+
+            <label x-show="!strategyModal.editingId" class="flex items-center gap-2 text-xs cursor-pointer">
+              <input type="checkbox" x-model="form.auto_start" class="accent-emerald-400" />
+              <span>创建后立即启动并开仓</span>
+            </label>
+          </div>
+
+          <!-- Right: Live Compounding Calculator Preview -->
+          <div class="lg:col-span-5 panel-inset p-4 flex flex-col gap-3">
+            <div class="flex items-center justify-between">
+              <h4 class="text-sm font-semibold text-emerald-300">实时滚仓复利试算 & 风控校验</h4>
+              <span class="text-[11px] font-mono-num text-slate-400" x-text="'费率 ' + (preview?.fee_rate_pct || 0) + '%'"></span>
+            </div>
+
+            <!-- Warnings -->
+            <template x-if="preview?.warnings?.length > 0">
+              <div class="space-y-1.5">
+                <template x-for="(w, i) in preview.warnings" :key="i">
+                  <div class="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 text-amber-200 text-xs leading-relaxed" x-text="'⚠ ' + w"></div>
+                </template>
+              </div>
+            </template>
+
+            <!-- Key Numbers -->
+            <div class="grid grid-cols-2 gap-2 text-xs font-mono-num">
+              <div class="bg-[#0d131b] p-2.5 rounded-lg border border-[#1f2c3b]">
+                <div class="text-slate-400 text-[10px]">初始名义仓位</div>
+                <div class="text-sm font-bold text-white" x-text="'$' + fmtNum(preview?.initial_notional, 2)"></div>
+              </div>
+              <div class="bg-[#0d131b] p-2.5 rounded-lg border border-[#1f2c3b]">
+                <div class="text-slate-400 text-[10px]">每轮需价格顺向波动</div>
+                <div class="text-sm font-bold text-emerald-300" x-text="'+' + fmtNum(preview?.step_price_move_pct, 2) + '%'"></div>
+              </div>
+              <div class="bg-[#0d131b] p-2.5 rounded-lg border border-[#1f2c3b]">
+                <div class="text-slate-400 text-[10px]">预估首轮滚仓价</div>
+                <div class="text-sm font-bold text-emerald-400" x-text="fmtPrice(preview?.est_first_roll_price)"></div>
+              </div>
+              <div class="bg-[#0d131b] p-2.5 rounded-lg border border-[#1f2c3b]">
+                <div class="text-slate-400 text-[10px]">止损价 / 预估强平价</div>
+                <div class="text-sm font-bold">
+                  <span class="text-amber-300" x-text="preview?.est_stop_loss_price ? fmtPrice(preview.est_stop_loss_price) : '无'"></span>
+                  <span class="text-slate-500"> / </span>
+                  <span class="text-rose-400" x-text="fmtPrice(preview?.est_liq_price)"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 10-Round Projection Table -->
+            <div class="text-xs text-slate-400 flex justify-between">
+              <span>连续滚仓 10 轮模拟（扣手续费）</span>
+              <span class="font-mono-num text-emerald-300 font-semibold" x-text="'终值 $' + fmtNum(preview?.final_equity_10_rounds, 2) + ' (总费 $' + fmtNum(preview?.total_fees_10_rounds, 2) + ')'"></span>
+            </div>
+            <div class="overflow-y-auto max-h-64 custom-scroll border border-[#1f2c3b] rounded-lg">
+              <table class="w-full text-left text-[11px] font-mono-num">
+                <thead class="bg-[#0d131b] text-slate-400 sticky top-0">
+                  <tr>
+                    <th class="py-1.5 px-2">轮</th>
+                    <th class="py-1.5 px-2">触发价</th>
+                    <th class="py-1.5 px-2">下轮本金</th>
+                    <th class="py-1.5 px-2">单轮费</th>
+                    <th class="py-1.5 px-2">总权益</th>
+                    <th class="py-1.5 px-2">累计收益</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-[#1a2533]">
+                  <template x-for="r in (preview?.rounds || [])" :key="r.round_no">
+                    <tr>
+                      <td class="py-1.5 px-2 text-slate-400" x-text="r.round_no"></td>
+                      <td class="py-1.5 px-2" x-text="fmtPrice(r.price)"></td>
+                      <td class="py-1.5 px-2" x-text="'$' + fmtNum(r.margin, 2)"></td>
+                      <td class="py-1.5 px-2 text-amber-300" x-text="'$' + fmtNum(r.round_fee, 3)"></td>
+                      <td class="py-1.5 px-2 text-white font-semibold" x-text="'$' + fmtNum(r.total_equity, 2)"></td>
+                      <td class="py-1.5 px-2 text-emerald-400" x-text="'+' + fmtNum(r.cumulative_roi_pct, 1) + '%'"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="px-5 py-3.5 border-t border-[#223040] flex justify-end gap-2">
+          <button @click="strategyModal.open = false" class="btn-ghost">取消</button>
+          <button @click="submitStrategy()" class="btn-primary" x-text="strategyModal.editingId ? '保存修改' : '确认创建'"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== MODAL 2: STRATEGY DETAIL & ROLL TIMELINE ==================== -->
+    <div x-show="detailModal.open" x-cloak class="fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="card w-full max-w-4xl max-h-[88vh] overflow-hidden flex flex-col">
+        <div class="px-5 py-3.5 border-b border-[#223040] flex items-center justify-between">
+          <div>
+            <h3 class="text-base font-bold" x-text="detailModal.strategy?.name + ' — 滚仓轮次链路'"></h3>
+            <p class="text-xs text-slate-400 font-mono-num"
+               x-text="detailModal.strategy ? (detailModal.strategy.symbol + ' ' + detailModal.strategy.side + ' ' + detailModal.strategy.leverage + 'x | 已滚 ' + detailModal.strategy.current_roll_count + ' 轮 | 锁定利润 $' + fmtNum(detailModal.strategy.locked_profit, 2)) : ''"></p>
+          </div>
+          <button @click="detailModal.open = false" class="text-slate-400 hover:text-white text-xl leading-none">&times;</button>
+        </div>
+        <div class="p-5 overflow-y-auto custom-scroll space-y-4">
+          <table class="w-full text-left text-xs font-mono-num">
+            <thead>
+              <tr class="border-b border-[#223040] text-slate-400 font-sans">
+                <th class="py-2 px-2">轮次</th>
+                <th class="py-2 px-2">投入本金</th>
+                <th class="py-2 px-2">开仓均价</th>
+                <th class="py-2 px-2">平仓/触发价</th>
+                <th class="py-2 px-2">仓位量</th>
+                <th class="py-2 px-2">毛盈亏</th>
+                <th class="py-2 px-2">手续费</th>
+                <th class="py-2 px-2">净盈亏</th>
+                <th class="py-2 px-2">抽水锁定</th>
+                <th class="py-2 px-2">状态/原因</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-[#1c2735]">
+              <template x-for="c in detailModal.cycles" :key="c.id">
+                <tr>
+                  <td class="py-2 px-2 text-emerald-300 font-semibold" x-text="'第 ' + c.round_no + ' 轮'"></td>
+                  <td class="py-2 px-2" x-text="'$' + fmtNum(c.margin_used, 2)"></td>
+                  <td class="py-2 px-2" x-text="fmtPrice(c.entry_price)"></td>
+                  <td class="py-2 px-2" x-text="c.exit_price ? fmtPrice(c.exit_price) : '持仓中'"></td>
+                  <td class="py-2 px-2" x-text="fmtNum(c.size, 4)"></td>
+                  <td class="py-2 px-2" :class="c.gross_pnl>=0 ? 'text-emerald-400' : 'text-rose-400'" x-text="fmtSigned(c.gross_pnl, 2)"></td>
+                  <td class="py-2 px-2 text-amber-300" x-text="'$' + fmtNum(c.fee, 4)"></td>
+                  <td class="py-2 px-2 font-semibold" :class="c.net_pnl>=0 ? 'text-emerald-400' : 'text-rose-400'" x-text="fmtSigned(c.net_pnl, 2)"></td>
+                  <td class="py-2 px-2 text-sky-300" x-text="'$' + fmtNum(c.profit_locked, 2)"></td>
+                  <td class="py-2 px-2 font-sans"><span class="badge badge-gray" x-text="c.close_reason"></span></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+          <div x-show="detailModal.cycles.length === 0" class="py-8 text-center text-slate-400 text-sm">该策略尚无成交轮次</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

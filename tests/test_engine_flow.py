@@ -1,0 +1,278 @@
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
+
+from app.database import Base, create_db_engine
+from app.engine.trading_engine import TradingEngine
+from app.exchange.paper import PaperExchangeClient
+from app.models import OrderRecord, RollCycle, Strategy, utcnow
+
+
+@pytest.fixture
+def env(tmp_path):
+    db_url = f"sqlite:///{tmp_path / 'test.db'}"
+    eng = create_db_engine(db_url)
+    Base.metadata.create_all(bind=eng)
+    sf = sessionmaker(bind=eng, autoflush=False, autocommit=False, expire_on_commit=False)
+    paper = PaperExchangeClient(initial_balance=10000.0, fetch_live_prices=False)
+    paper.set_price_override("HYPE", 20.0)
+    engine = TradingEngine(session_factory=sf, exchange_client=paper, fetch_live_prices=False)
+    return sf, paper, engine
+
+
+def _create_strategy(sf, **kwargs) -> int:
+    defaults = dict(
+        name="Test HYPE Roll",
+        symbol="HYPE",
+        side="LONG",
+        margin_mode="ISOLATED",
+        leverage=5,
+        initial_margin=100.0,
+        current_margin=100.0,
+        peak_equity=100.0,
+        roll_mode="CLOSE_REOPEN",
+        trigger_type="NET_ROE_PCT",
+        trigger_pct=10.0,
+        profit_keep_ratio=0.0,
+        max_rolls=0,
+        order_type="MARKET",
+        stop_loss_type="ROE_PCT",
+        stop_loss_pct=10.0,
+        trading_mode="PAPER",
+        status="IDLE",
+    )
+    defaults.update(kwargs)
+    with sf() as db:
+        st = Strategy(**defaults)
+        db.add(st)
+        db.commit()
+        db.refresh(st)
+        return st.id
+
+
+@pytest.mark.asyncio
+async def test_close_reopen_compounding_rolls(env):
+    sf, paper, engine = env
+    sid = _create_strategy(sf, initial_margin=100.0, current_margin=100.0, leverage=5, trigger_type="NET_ROE_PCT", trigger_pct=10.0)
+
+    await engine.start_strategy(sid)
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "HOLDING"
+        assert st.position_size > 24.0  # ~500U / 20 = 25 HYPE
+
+    # Pump +2.2% -> 5x leverage net ROE > 10% -> Roll #1
+    paper.set_price_override("HYPE", 20.45)
+    await engine.tick()
+
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "HOLDING"
+        assert st.current_roll_count == 1
+        assert st.current_margin > 109.0  # Compounded!
+        assert st.entry_price >= 20.44
+
+    # Pump another +2.2% -> Roll #2
+    paper.set_price_override("HYPE", 20.92)
+    await engine.tick()
+
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.current_roll_count == 2
+        assert st.current_margin > 118.0
+        cycles = db.scalars(select(RollCycle).where(RollCycle.strategy_id == sid)).all()
+        assert len(cycles) == 3  # 2 closed rolls + 1 currently open
+
+
+@pytest.mark.asyncio
+async def test_short_price_pct_roll_and_profit_skim(env):
+    sf, paper, engine = env
+    sid = _create_strategy(
+        sf,
+        side="SHORT",
+        trigger_type="PRICE_PCT",
+        trigger_pct=2.0,
+        profit_keep_ratio=0.3,
+    )
+    await engine.start_strategy(sid)
+
+    # Price drops 2.1% -> triggers SHORT roll!
+    paper.set_price_override("HYPE", 19.58)
+    await engine.tick()
+
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.current_roll_count == 1
+        assert st.locked_profit > 2.5  # ~30% of ~10U profit locked
+        assert st.current_margin > 106.0  # ~70% reinvested
+
+
+@pytest.mark.asyncio
+async def test_addon_pyramiding_roll(env):
+    sf, paper, engine = env
+    sid = _create_strategy(
+        sf,
+        initial_margin=200.0,
+        current_margin=200.0,
+        peak_equity=200.0,
+        margin_mode="CROSS",
+        leverage=5,
+        roll_mode="ADD_ON",
+        trigger_type="PRICE_PCT",
+        trigger_pct=2.0,
+    )
+    await engine.start_strategy(sid)
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        init_size = st.position_size
+        init_entry = st.entry_price
+
+    # Price rises 2.1% -> adds incremental position without closing old position
+    paper.set_price_override("HYPE", 20.42)
+    await engine.tick()
+
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "HOLDING"
+        assert st.current_roll_count == 1
+        assert st.position_size > init_size
+        assert st.entry_price > init_entry  # weighted average shifted slightly up
+        assert st.roll_anchor_price == pytest.approx(20.42, rel=1e-2)
+        # Verify fees are much smaller than a close-and-reopen cycle
+        assert st.total_fees < 0.6
+
+
+@pytest.mark.asyncio
+async def test_limit_offset_order_fill_and_timeout_fallback(env):
+    sf, paper, engine = env
+    # Case 1: entry_offset_pct = -0.5% -> limit order at 19.90 fills when price dips to 19.89
+    sid1 = _create_strategy(
+        sf,
+        order_type="LIMIT_OFFSET",
+        entry_offset_pct=-0.5,
+        limit_timeout_sec=120,
+        limit_timeout_action="FALLBACK_MARKET",
+    )
+    await engine.start_strategy(sid1)
+
+    with sf() as db:
+        st = db.get(Strategy, sid1)
+        assert st.status == "OPENING"
+        assert st.active_order_cloid is not None
+        ord_rec = db.scalar(select(OrderRecord).where(OrderRecord.cloid == st.active_order_cloid))
+        assert ord_rec.status == "OPEN"
+        assert ord_rec.limit_price == pytest.approx(19.9)
+
+    # Price dips to 19.89 -> Maker limit fills!
+    paper.set_price_override("HYPE", 19.89)
+    await engine.tick()
+
+    with sf() as db:
+        st = db.get(Strategy, sid1)
+        assert st.status == "HOLDING"
+        assert st.entry_price == pytest.approx(19.9)
+        assert st.active_order_cloid is None
+
+    # Close sid1 before testing Case 2 on same symbol
+    await engine.manual_close_strategy(sid1)
+
+    # Case 2: Timeout fallback to market
+    paper.set_price_override("HYPE", 20.0)
+    sid2 = _create_strategy(
+        sf,
+        order_type="LIMIT_OFFSET",
+        entry_offset_pct=-1.0,  # 19.80
+        limit_timeout_sec=10,
+        limit_timeout_action="FALLBACK_MARKET",
+    )
+    await engine.start_strategy(sid2)
+    with sf() as db:
+        st = db.get(Strategy, sid2)
+        assert st.status == "OPENING"
+        ord_rec = db.scalar(select(OrderRecord).where(OrderRecord.cloid == st.active_order_cloid))
+        # Backdate created_at to simulate timeout
+        ord_rec.created_at = utcnow() - timedelta(seconds=30)
+        db.commit()
+
+    await engine.tick()
+    with sf() as db:
+        st = db.get(Strategy, sid2)
+        assert st.status == "HOLDING"
+        assert st.entry_price == pytest.approx(20.0, rel=1e-2)
+
+
+@pytest.mark.asyncio
+async def test_stop_loss_roe_and_price_and_cooldown(env):
+    sf, paper, engine = env
+    # ROE -10% stop loss on 5x LONG -> triggers around -2% price drop
+    sid = _create_strategy(
+        sf,
+        leverage=5,
+        stop_loss_type="ROE_PCT",
+        stop_loss_pct=10.0,
+        on_stop_loss="COOLDOWN_REOPEN",
+        cooldown_sec=30,
+    )
+    await engine.start_strategy(sid)
+
+    paper.set_price_override("HYPE", 19.55)  # -2.25% -> ~-11.25% ROE
+    await engine.tick()
+
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "COOLDOWN"
+        assert st.position_size == 0.0
+        assert st.current_margin < 90.0
+        # Fast-forward cooldown
+        st.cooldown_until = utcnow() - timedelta(seconds=5)
+        db.commit()
+
+    await engine.tick()
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "HOLDING"
+        assert st.position_size > 0
+
+
+@pytest.mark.asyncio
+async def test_trailing_stop_and_emergency_kill_switch(env):
+    sf, paper, engine = env
+    sid = _create_strategy(
+        sf,
+        trigger_type="PRICE_PCT",
+        trigger_pct=50.0,  # high so trailing stop triggers first
+        stop_loss_type="NONE",
+        trailing_stop_pct=2.0,
+    )
+    await engine.start_strategy(sid)
+
+    # Pump +10% to 22.0
+    paper.set_price_override("HYPE", 22.0)
+    await engine.tick()
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "HOLDING"
+        assert st.peak_price == pytest.approx(22.0)
+
+    # Pull back >2% to 21.50 -> triggers trailing stop in profit!
+    paper.set_price_override("HYPE", 21.50)
+    await engine.tick()
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "STOPPED"
+        assert st.total_realized_pnl > 30.0
+
+    # Test Emergency Stop All
+    paper.set_price_override("HYPE", 20.0)
+    sid2 = _create_strategy(sf, name="Emergency Target")
+    await engine.start_strategy(sid2)
+    res = await engine.emergency_stop_all()
+    assert res["closed_strategies"] == 1
+    with sf() as db:
+        st2 = db.get(Strategy, sid2)
+        assert st2.status == "STOPPED"
+        assert st2.position_size == 0.0

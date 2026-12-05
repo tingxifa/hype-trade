@@ -300,25 +300,44 @@
                   <span class="badge" :class="statusBadgeClass(st.status)" x-text="statusLabel(st.status)"></span>
                 </div>
 
-                <!-- Price & Dual PnL Grid (Current Round vs Strategy Cumulative) -->
-                <div class="grid grid-cols-2 gap-2 text-xs font-mono-num bg-[#0d131b] p-2.5 rounded-lg border border-[#1f2c3b]">
-                  <div>
-                    <div class="text-slate-500 text-[10px]">开仓均价</div>
-                    <div class="text-slate-200 font-semibold" x-text="fmtPrice(st.entry_price)"></div>
+                <!-- Top Live Price + Split Dual Table (Left: Anchor & Current Round | Right: Avg Entry & Cumulative) -->
+                <div class="bg-[#0d131b] rounded-lg border border-[#1f2c3b] overflow-hidden font-mono-num">
+                  <!-- Top Row: Current Live Price -->
+                  <div class="px-3 py-2 border-b border-[#1a2533] flex items-center justify-between">
+                    <span class="text-[11px] text-slate-400 font-sans">当前现价</span>
+                    <div class="flex items-center gap-2">
+                      <span class="text-sm font-bold text-sky-300" x-text="fmtPrice(st.live?.current_price)"></span>
+                      <span x-show="st.position_size > 0" class="text-[11px]"
+                            :class="(st.live?.price_change_pct || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
+                            x-text="'较锚定 ' + fmtSignedPct(st.live?.price_change_pct)"></span>
+                    </div>
                   </div>
-                  <div>
-                    <div class="text-slate-500 text-[10px]">当前现价</div>
-                    <div class="text-sky-300 font-semibold" x-text="fmtPrice(st.live?.current_price)"></div>
-                  </div>
-                  <div class="pt-1.5 border-t border-[#1a2533]">
-                    <div class="text-slate-500 text-[10px]" x-text="st.roll_mode === 'CLOSE_REOPEN' ? '当前轮次浮盈 / ROE' : '当前持仓浮盈 / ROE'"></div>
-                    <div class="font-semibold" :class="(st.live?.round_pnl || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
-                         x-text="fmtSignedPct(st.live?.round_roe_pct) + ' (' + fmtSigned(st.live?.round_pnl, 2) + ')'"></div>
-                  </div>
-                  <div class="pt-1.5 border-t border-[#1a2533]">
-                    <div class="text-slate-500 text-[10px]">策略累计净盈亏 (含手续费)</div>
-                    <div class="font-semibold" :class="(st.live?.total_pnl || 0) >= 0 ? 'text-emerald-300' : 'text-rose-400'"
-                         x-text="fmtSignedPct(st.live?.total_roi_pct) + ' (' + fmtSigned(st.live?.total_pnl, 2) + ')'"></div>
+                  <!-- Bottom Two Columns -->
+                  <div class="grid grid-cols-2 divide-x divide-[#1a2533] text-xs">
+                    <!-- Left: Current Round (Anchor Price -> Round ROE/PnL) -->
+                    <div class="p-2.5 space-y-1.5">
+                      <div>
+                        <div class="text-slate-500 text-[10px] font-sans">本轮锚定价</div>
+                        <div class="text-slate-200 font-semibold" x-text="fmtPrice(st.roll_anchor_price || st.entry_price)"></div>
+                      </div>
+                      <div class="pt-1 border-t border-[#182330]">
+                        <div class="text-slate-500 text-[10px] font-sans">当前轮次 ROE / 浮盈</div>
+                        <div class="font-semibold" :class="(st.live?.round_pnl || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
+                             x-text="fmtSignedPct(st.live?.round_roe_pct) + ' (' + fmtSigned(st.live?.round_pnl, 2) + ')'"></div>
+                      </div>
+                    </div>
+                    <!-- Right: Strategy Cumulative (Avg Entry Price -> Total ROI/PnL) -->
+                    <div class="p-2.5 space-y-1.5">
+                      <div>
+                        <div class="text-slate-500 text-[10px] font-sans">开仓均价</div>
+                        <div class="text-slate-200 font-semibold" x-text="fmtPrice(st.entry_price)"></div>
+                      </div>
+                      <div class="pt-1 border-t border-[#182330]">
+                        <div class="text-slate-500 text-[10px] font-sans">策略累计净盈亏 (含费)</div>
+                        <div class="font-semibold" :class="(st.live?.total_pnl || 0) >= 0 ? 'text-emerald-300' : 'text-rose-400'"
+                             x-text="fmtSignedPct(st.live?.total_roi_pct) + ' (' + fmtSigned(st.live?.total_pnl, 2) + ')'"></div>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
@@ -343,11 +362,6 @@
                       <div class="h-full bg-emerald-400 transition-all duration-200"
                            :style="'width:' + Math.min(100, st.live?.roll_progress_pct || 0) + '%'"></div>
                     </div>
-                  </div>
-                  <div x-show="st.roll_mode === 'ADD_ON' && st.current_roll_count > 0 && st.roll_anchor_price"
-                       class="text-[10px] text-slate-400 font-mono-num mt-1 flex justify-between">
-                    <span x-text="'上轮加仓锚定价: ' + fmtPrice(st.roll_anchor_price)"></span>
-                    <span x-text="'较锚定 ' + fmtSignedPct(st.live?.price_change_pct)"></span>
                   </div>
                 </div>
 

@@ -1378,9 +1378,14 @@ class TradingEngine:
         close_fee = res.fee
         net_after_close = gross_pnl - close_fee
 
-        st.current_margin = max(0.0, st.current_margin + net_after_close)
         st.total_realized_pnl += net_after_close
         st.total_fees += close_fee
+        if st.roll_mode == "ADD_ON":
+            st.current_margin = max(0.0, st.initial_margin + st.total_realized_pnl - st.locked_profit)
+        else:
+            st.current_margin = max(0.0, st.current_margin + net_after_close)
+        if reason in ("STOP_LOSS", "TRAILING_STOP", "MAX_DRAWDOWN", "LIQUIDATION"):
+            st.current_roll_count += 1
         st.position_size = 0.0
         st.entry_price = None
         st.roll_anchor_price = None
@@ -1410,14 +1415,20 @@ class TradingEngine:
         if reason in ("STOP_LOSS", "TRAILING_STOP", "MAX_DRAWDOWN", "LIQUIDATION"):
             await self._notify("STOP_LOSS", f"策略「{st.name}」触发 {reason}", msg)
 
-        if reason == "STOP_LOSS" and st.on_stop_loss == "COOLDOWN_REOPEN" and st.current_margin * st.leverage >= 10.0:
+        max_rolls_reached = st.max_rolls > 0 and st.current_roll_count >= st.max_rolls
+        if (
+            reason == "STOP_LOSS"
+            and st.on_stop_loss == "COOLDOWN_REOPEN"
+            and not max_rolls_reached
+            and st.current_margin * st.leverage >= 10.0
+        ):
             st.status = "COOLDOWN"
             st.cooldown_until = utcnow() + timedelta(seconds=st.cooldown_sec)
             self._log_event(
                 st.id,
                 "INFO",
                 "COOLDOWN_ENTER",
-                f"策略进入冷却期 {st.cooldown_sec} 秒，冷却结束后将用剩余本金 ${st.current_margin:.2f} 自动重开",
+                f"第 {st.current_roll_count} 轮止损完成，进入冷却期 {st.cooldown_sec} 秒，冷却结束后将用剩余本金 ${st.current_margin:.2f} 开启第 {st.current_roll_count + 1} 轮",
             )
         else:
             st.status = "STOPPED"
@@ -1451,12 +1462,13 @@ class TradingEngine:
         anchor = st.roll_anchor_price or st.entry_price
         px_chg = calc_favorable_price_change_pct(st.side, anchor, cur_px)
 
-        # 1. Current Position / Round Floating PnL & ROE:
-        # Always measured against the open position's average entry_price so sign ALWAYS matches (entry_price vs current_price).
-        round_pnl = upnl
-        round_roe = roe_pct
+        # 1. Current Round PnL & ROE (Left panel, directly under 本轮锚定价):
+        # Measured against roll_anchor_price (equals entry_price in CLOSE_REOPEN or round 0)
+        round_pnl = calc_unrealized_pnl(st.side, anchor, cur_px, st.position_size)
+        round_roe = (round_pnl / st.current_margin * 100.0) if st.current_margin > 0 else 0.0
 
-        # 2. Cumulative Strategy Net PnL & ROI (since initial_margin, including all realized rounds + floating PnL - all fees)
+        # 2. Cumulative Strategy Net PnL & ROI (Right panel, directly under 开仓均价):
+        # Since initial_margin, including all realized rounds + open floating PnL vs entry_price - all fees
         if st.roll_mode == "ADD_ON":
             realized_base = st.total_realized_pnl if (st.total_realized_pnl != 0 or st.total_fees == 0) else -st.total_fees
             total_pnl = realized_base + upnl

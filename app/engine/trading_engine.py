@@ -24,6 +24,7 @@ from app.engine.calculator import (
     calc_trailing_stop_price,
     calc_unrealized_pnl,
     evaluate_candle_stabilization,
+    evaluate_macro_trend_recovery,
     get_fee_rate,
     round_price_hl,
     round_size_hl,
@@ -37,7 +38,7 @@ from app.schemas import StrategyLiveMetrics
 
 logger = logging.getLogger(__name__)
 
-ACTIVE_STATUSES = {"OPENING", "HOLDING", "ROLLING_CLOSE", "ROLLING_ADD", "CLOSING", "COOLDOWN"}
+ACTIVE_STATUSES = {"OPENING", "HOLDING", "ROLLING_CLOSE", "ROLLING_ADD", "CLOSING", "COOLDOWN", "TREND_WAIT"}
 
 
 def new_cloid() -> str:
@@ -655,16 +656,20 @@ class TradingEngine:
                 st = db.get(Strategy, strategy_id)
                 if not st:
                     raise ValueError("策略不存在")
-                if st.status != "COOLDOWN":
-                    raise ValueError("仅处于企稳观察中的策略可立即重开")
+                if st.status not in ("COOLDOWN", "TREND_WAIT"):
+                    raise ValueError("仅处于企稳观察中或大周期休眠中的策略可立即重开")
                 if st.current_margin * st.leverage < 10.0:
                     raise ValueError(f"剩余本金 ${st.current_margin:.2f} × {st.leverage}x 低于最低下单额 $10")
+                prev_status = st.status
                 st.cooldown_until = None
                 st.reentry_extreme_price = None
                 st.stop_reason = None
+                if prev_status == "TREND_WAIT":
+                    st.strategy_peak_price = None
+                    st.consecutive_losses = 0
                 self._reentry_candle_eval.pop(st.id, None)
                 st.status = "OPENING"
-                self._log_event(st.id, "INFO", "MANUAL_REOPEN", f"管理员跳过企稳等待，手动触发重开（本金 ${st.current_margin:.2f}）")
+                self._log_event(st.id, "INFO", "MANUAL_REOPEN", f"管理员跳过观察等待({prev_status})，手动触发重开（本金 ${st.current_margin:.2f}）")
                 db.commit()
         await self.tick()
         with self.session_factory() as db:
@@ -770,10 +775,21 @@ class TradingEngine:
                         await self._handle_closing(db, st, force_market=True)
                     else:
                         st.cooldown_until = None
-                        st.status = "STOPPED"
-                        st.stop_reason = f"行情大反转 {reversal_move:.2f}%（极值 ${st.strategy_peak_price:.4f} → 现价 ${price:.4f}）自动结束"
-                        await self._notify("STOP_LOSS", f"策略「{st.name}」触发行情大反转自动结束", msg)
+                        if st.on_reversal == "TREND_WAIT" and st.current_margin * st.leverage >= 10.0:
+                            st.status = "TREND_WAIT"
+                            st.last_stop_price = price
+                            st.reentry_extreme_price = price
+                            st.stop_reason = f"行情大反转 {reversal_move:.2f}%，进入 {st.trend_recovery_interval} 大周期休眠等待趋势恢复"
+                            await self._notify("STOP_LOSS", f"策略「{st.name}」触发大反转进入大周期休眠", msg)
+                        else:
+                            st.status = "STOPPED"
+                            st.stop_reason = f"行情大反转 {reversal_move:.2f}%（极值 ${st.strategy_peak_price:.4f} → 现价 ${price:.4f}）自动结束"
+                            await self._notify("STOP_LOSS", f"策略「{st.name}」触发行情大反转自动结束", msg)
                     return
+
+        if st.status == "TREND_WAIT":
+            await self._handle_trend_wait(db, st, price)
+            return
 
         if st.status == "COOLDOWN":
             await self._handle_waiting_reentry(db, st, price)
@@ -879,6 +895,59 @@ class TradingEngine:
             "REENTRY_TRIGGERED",
             f"企稳重开触发 [{mode}]：{reason_desc} | 本金 ${st.current_margin:.2f}",
         )
+        await self._handle_opening(db, st, price)
+
+    async def _handle_trend_wait(self, db: Session, st: Strategy, price: float) -> None:
+        """
+        Macro hibernation after major trend reversal (-20% etc.).
+        Monitors 1h/4h EMA7/EMA20 alignment + candle confirmation + minimum rebound before auto-waking.
+        """
+        if st.reentry_extreme_price is None:
+            st.reentry_extreme_price = price
+        elif st.side == "LONG" and price < st.reentry_extreme_price:
+            st.reentry_extreme_price = price
+        elif st.side == "SHORT" and price > st.reentry_extreme_price:
+            st.reentry_extreme_price = price
+
+        interval = st.trend_recovery_interval or "1h"
+        candles = await self.client.get_candles(st.symbol, interval, limit=30)
+        ev = evaluate_macro_trend_recovery(
+            side=st.side,
+            candles=candles,
+            current_price=price,
+            extreme_price=st.reentry_extreme_price,
+            min_rebound_pct=st.trend_recovery_rebound_pct or 0.0,
+            interval=interval,
+        )
+        self._reentry_candle_eval[st.id] = ev
+
+        if not ev.get("ready"):
+            return
+
+        if st.trend_recovery_reset_margin and st.current_margin > st.initial_margin:
+            locked_delta = st.current_margin - st.initial_margin
+            st.locked_profit += locked_delta
+            st.current_margin = st.initial_margin
+
+        if st.current_margin * st.leverage < 10.0:
+            st.status = "STOPPED"
+            st.stop_reason = f"大周期趋势已恢复，但剩余本金 ${st.current_margin:.2f} 不足最低下单额($10)自动停止"
+            self._log_event(st.id, "WARN", "TREND_WAKE_ABORT", st.stop_reason)
+            return
+
+        st.strategy_peak_price = price
+        st.consecutive_losses = 0
+        st.reentry_extreme_price = None
+        st.stop_reason = None
+        self._reentry_candle_eval.pop(st.id, None)
+        st.status = "OPENING"
+
+        wake_msg = (
+            f"大周期趋势恢复自动唤醒！{ev.get('summary')} | "
+            f"自休眠极值反弹 +{ev.get('rebound_pct', 0):.2f}% | 重启本金 ${st.current_margin:.2f}"
+        )
+        self._log_event(st.id, "INFO", "TREND_RECOVERY_WAKE", wake_msg)
+        await self._notify("ROLL", f"策略「{st.name}」大周期趋势恢复，自动唤醒重启", wake_msg)
         await self._handle_opening(db, st, price)
 
     # ------------------------------------------------------------------
@@ -1680,6 +1749,18 @@ class TradingEngine:
             st.status = "PAUSED" if st.on_take_profit == "PAUSE" else "STOPPED"
             action_lbl = "自动暂停" if st.on_take_profit == "PAUSE" else "自动结束"
             st.stop_reason = f"达成止盈目标（剩余本金 ${st.current_margin:.2f}）{action_lbl}"
+        elif reason == "REVERSAL_STOP" and st.on_reversal == "TREND_WAIT" and st.current_margin * st.leverage >= 10.0:
+            st.status = "TREND_WAIT"
+            st.last_stop_price = fill_px
+            st.reentry_extreme_price = fill_px
+            st.cooldown_until = None
+            st.stop_reason = f"行情大反转 {st.reversal_stop_pct}% 已平仓，进入 {st.trend_recovery_interval} 大周期休眠等待趋势恢复"
+            self._log_event(
+                st.id,
+                "WARN",
+                "TREND_WAIT_ENTER",
+                f"触发行情大反转平仓 @ ${fill_px:.4f}，进入大周期休眠（监控 {st.trend_recovery_interval} EMA7/EMA20 恢复 + 反弹 ≥ {st.trend_recovery_rebound_pct}%）",
+            )
         elif loss_breaker_hit:
             st.status = "STOPPED"
             st.stop_reason = f"连续亏损止损 {st.consecutive_losses}/{st.max_consecutive_losses} 次触发熔断保护"
@@ -1755,7 +1836,26 @@ class TradingEngine:
             re_prog: float = 0.0
             re_text: str = ""
             re_candle_sum: str = ""
-            if st.status == "COOLDOWN" and cur_px:
+            if st.status == "TREND_WAIT" and cur_px:
+                direction = 1.0 if st.side == "LONG" else -1.0
+                extreme = st.reentry_extreme_price or cur_px
+                if st.trend_recovery_rebound_pct > 0:
+                    re_trig_px = round_price_hl(
+                        extreme * (1.0 + direction * (st.trend_recovery_rebound_pct / 100.0)), sz_dec
+                    )
+                ce = self._reentry_candle_eval.get(st.id)
+                if ce:
+                    re_prog = float(ce.get("progress_pct", 0.0))
+                    re_candle_sum = ce.get("summary", "")
+                    reb = ce.get("rebound_pct", 0.0)
+                    re_text = (
+                        f"大周期休眠中 · 较极值反弹 +{max(0.0, reb):.2f}% / {st.trend_recovery_rebound_pct}%"
+                        if st.trend_recovery_rebound_pct > 0
+                        else f"大周期休眠中 · 等待 {st.trend_recovery_interval} 均线趋势恢复"
+                    )
+                else:
+                    re_text = f"正在拉取 {st.trend_recovery_interval} 大周期 K 线..."
+            elif st.status == "COOLDOWN" and cur_px:
                 mode = (st.reentry_mode or "REBOUND").upper()
                 direction = 1.0 if st.side == "LONG" else -1.0
                 extreme = st.reentry_extreme_price or cur_px

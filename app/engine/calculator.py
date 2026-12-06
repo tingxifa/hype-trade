@@ -257,6 +257,76 @@ def evaluate_candle_stabilization(
     }
 
 
+def evaluate_macro_trend_recovery(
+    side: str,
+    candles: list,
+    current_price: float,
+    extreme_price: float,
+    min_rebound_pct: float = 5.0,
+    interval: str = "1h",
+) -> dict:
+    """
+    Macro trend recovery evaluator after a major reversal (e.g. -20% drop -> TREND_WAIT hibernation).
+    Requires all 3 confirmations before auto-waking the strategy:
+      1. Macro EMA alignment: LONG => EMA7 > EMA20 and price >= EMA20 (SHORT => EMA7 < EMA20 and price <= EMA20)
+      2. Latest macro candle confirmation: favorable close (green for LONG, red for SHORT)
+      3. Minimum rebound from hibernation extreme price (if min_rebound_pct > 0)
+    """
+    rebound_pct = calc_favorable_price_change_pct(side, extreme_price, current_price) if extreme_price > 0 else 0.0
+    rebound_ok = (min_rebound_pct <= 0) or (rebound_pct >= min_rebound_pct)
+
+    if not candles:
+        return {
+            "ready": False,
+            "ema7": None,
+            "ema20": None,
+            "ema_ok": False,
+            "candle_ok": False,
+            "rebound_pct": round(rebound_pct, 2),
+            "rebound_ok": rebound_ok,
+            "progress_pct": 0.0,
+            "summary": f"{interval} 大周期 K 线加载中...",
+        }
+
+    closes = [float(c.close) for c in candles]
+    ema7 = calc_ema(closes, period=7)
+    ema20 = calc_ema(closes, period=20)
+
+    if ema7 is not None and ema20 is not None:
+        if side == "LONG":
+            ema_ok = (ema7 > ema20) and (current_price >= ema20)
+        else:
+            ema_ok = (ema7 < ema20) and (current_price <= ema20)
+    else:
+        ema_ok = False
+
+    last_c = candles[-1]
+    candle_ok = (float(last_c.close) >= float(last_c.open)) if side == "LONG" else (float(last_c.close) <= float(last_c.open))
+
+    ready = ema_ok and candle_ok and rebound_ok
+
+    # Smooth 0..100 progress indicator across the 3 gates
+    reb_score = 1.0 if rebound_ok else max(0.0, min(1.0, rebound_pct / max(min_rebound_pct, 0.1)))
+    progress = ((1.0 if ema_ok else 0.0) + (1.0 if candle_ok else 0.0) + reb_score) / 3.0 * 100.0
+
+    dir_txt = "多头排列" if side == "LONG" else "空头排列"
+    c_txt = "收阳" if side == "LONG" else "收阴"
+    ema_str = f"EMA7 ${ema7:.4g} / EMA20 ${ema20:.4g}" if (ema7 is not None and ema20 is not None) else "均线计算中"
+    summary = f"{interval} {ema_str} ({dir_txt}{'✓' if ema_ok else '✗'}) · {c_txt}{'✓' if candle_ok else '✗'}"
+
+    return {
+        "ready": ready,
+        "ema7": round(ema7, 6) if ema7 is not None else None,
+        "ema20": round(ema20, 6) if ema20 is not None else None,
+        "ema_ok": ema_ok,
+        "candle_ok": candle_ok,
+        "rebound_pct": round(rebound_pct, 2),
+        "rebound_ok": rebound_ok,
+        "progress_pct": round(progress, 1),
+        "summary": summary,
+    }
+
+
 @dataclass
 class PreviewRound:
     round_no: int

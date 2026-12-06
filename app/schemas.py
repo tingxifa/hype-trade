@@ -14,9 +14,11 @@ TimeoutActionType = Literal["FALLBACK_MARKET", "CANCEL_RETRY", "WAIT"]
 StopLossType = Literal["NONE", "ROE_PCT", "PRICE_PCT"]
 StopLossRefType = Literal["ANCHOR", "ENTRY"]
 OnStopLossType = Literal["STOP", "COOLDOWN_REOPEN"]
+OnReversalType = Literal["TREND_WAIT", "STOP"]
 OnTakeProfitType = Literal["PAUSE", "STOP"]
 ReentryModeType = Literal["REBOUND", "CANDLE", "HYBRID", "BREAKOUT", "TIMER"]
-CandleIntervalType = Literal["1m", "3m", "5m", "15m", "1h"]
+CandleIntervalType = Literal["1m", "3m", "5m", "15m", "1h", "4h"]
+TrendIntervalType = Literal["15m", "1h", "4h"]
 TradingModeType = Literal["PAPER", "TESTNET", "MAINNET"]
 
 
@@ -53,6 +55,10 @@ class StrategyBase(BaseModel):
     trailing_stop_pct: float = Field(0.0, ge=0.0, le=100.0)
     max_drawdown_pct: float = Field(0.0, ge=0.0, le=99.0)
     reversal_stop_pct: float = Field(0.0, ge=0.0, le=99.0)
+    on_reversal: OnReversalType = "TREND_WAIT"
+    trend_recovery_interval: TrendIntervalType = "1h"
+    trend_recovery_rebound_pct: float = Field(5.0, ge=0.0, le=50.0)
+    trend_recovery_reset_margin: bool = False
     on_stop_loss: OnStopLossType = "STOP"
     cooldown_sec: int = Field(30, ge=0, le=86400)
     reentry_mode: ReentryModeType = "REBOUND"
@@ -99,6 +105,10 @@ class StrategyUpdate(BaseModel):
     trailing_stop_pct: float | None = Field(None, ge=0.0, le=100.0)
     max_drawdown_pct: float | None = Field(None, ge=0.0, le=99.0)
     reversal_stop_pct: float | None = Field(None, ge=0.0, le=99.0)
+    on_reversal: OnReversalType | None = None
+    trend_recovery_interval: TrendIntervalType | None = None
+    trend_recovery_rebound_pct: float | None = Field(None, ge=0.0, le=50.0)
+    trend_recovery_reset_margin: bool | None = None
     on_stop_loss: OnStopLossType | None = None
     cooldown_sec: int | None = Field(None, ge=0, le=86400)
     reentry_mode: ReentryModeType | None = None

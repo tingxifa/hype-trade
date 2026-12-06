@@ -118,13 +118,21 @@ class HyperliquidExchangeClient(ExchangeClient):
         sym = symbol.upper()
         key = (sym, interval)
         now = time.monotonic()
+        cache_ttl = 30.0 if interval in ("1h", "4h") else 10.0
         cached = self._candle_cache.get(key)
-        if cached and now - cached[0] < 10.0:
+        if cached and now - cached[0] < cache_ttl:
             return cached[1][-limit:]
-        interval_ms_map = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000}
+        interval_ms_map = {
+            "1m": 60_000,
+            "3m": 180_000,
+            "5m": 300_000,
+            "15m": 900_000,
+            "1h": 3_600_000,
+            "4h": 14_400_000,
+        }
         step_ms = interval_ms_map.get(interval, 300_000)
         end_ms = int(time.time() * 1000)
-        start_ms = end_ms - step_ms * max(limit + 2, 20)
+        start_ms = end_ms - step_ms * max(limit + 2, 30)
         try:
             await asyncio.to_thread(self._ensure_clients)
             raw = await asyncio.to_thread(self._info.candles_snapshot, sym, interval, start_ms, end_ms)

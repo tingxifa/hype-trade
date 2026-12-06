@@ -377,7 +377,7 @@ async def test_take_profit_pct_auto_pause_and_reversal_stop(env):
         assert st1.position_size == 0.0
         assert st1.current_margin > 125.0
 
-    # Case 2: Major trend reversal (-20% from lifetime peak) permanently STOPs even with COOLDOWN_REOPEN
+    # Case 2: Major trend reversal (-20% from lifetime peak) with on_reversal='STOP' permanently STOPs
     paper.set_price_override("HYPE", 20.0)
     sid2 = _create_strategy(
         sf,
@@ -389,6 +389,7 @@ async def test_take_profit_pct_auto_pause_and_reversal_stop(env):
         on_stop_loss="COOLDOWN_REOPEN",
         cooldown_sec=60,
         reversal_stop_pct=20.0,
+        on_reversal="STOP",
     )
     await engine.start_strategy(sid2)
     # Price pumps to 25.0 -> strategy_peak_price becomes 25.0
@@ -578,3 +579,62 @@ async def test_smart_reentry_candle_hybrid_and_breakout(env):
     await engine.tick()
     with sf() as db:
         assert db.get(Strategy, sid2).status == "HOLDING"
+
+
+@pytest.mark.asyncio
+async def test_macro_trend_wait_hibernation_and_auto_wake(env):
+    """Major reversal (-20%) enters TREND_WAIT hibernation, ignores dead-cat bounce, auto-wakes on 1h EMA7>EMA20 recovery."""
+    sf, paper, engine = env
+    sid = _create_strategy(
+        sf,
+        leverage=2,
+        trigger_type="PRICE_PCT",
+        trigger_pct=100.0,
+        stop_loss_type="NONE",
+        reversal_stop_pct=20.0,
+        on_reversal="TREND_WAIT",
+        trend_recovery_interval="1h",
+        trend_recovery_rebound_pct=5.0,
+    )
+    await engine.start_strategy(sid)
+
+    # Pump to 25.0, then crash -20.6% to 19.85 -> closes & enters TREND_WAIT
+    paper.set_price_override("HYPE", 25.0)
+    await engine.tick()
+    paper.set_price_override("HYPE", 19.85)
+    await engine.tick()
+
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "TREND_WAIT"
+        assert st.position_size == 0.0
+        assert st.reentry_extreme_price == pytest.approx(19.85, rel=1e-2)
+
+    # Keeps crashing to 18.00 with bearish 1h candles (EMA7 < EMA20)
+    bear_1h = [Candle(i, 24.0 - i * 0.25, 24.1 - i * 0.25, 23.7 - i * 0.25, 23.8 - i * 0.25) for i in range(25)]
+    paper.set_candles_override("HYPE", bear_1h)
+    paper.set_price_override("HYPE", 18.00)
+    await engine.tick()
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "TREND_WAIT"
+        assert st.reentry_extreme_price == pytest.approx(18.00)
+
+    # Dead-cat bounce +6.7% to 19.20, BUT 1h EMA7 is still below EMA20 -> MUST STAY HIBERNATING!
+    paper.set_price_override("HYPE", 19.20)
+    await engine.tick()
+    with sf() as db:
+        assert db.get(Strategy, sid).status == "TREND_WAIT"
+
+    # Macro uptrend recovery: 1h candles turn bullish with EMA7 > EMA20 and price >= EMA20 -> AUTO-WAKE!
+    bull_1h = [Candle(i, 18.0 + i * 0.12, 18.2 + i * 0.12, 17.9 + i * 0.12, 18.15 + i * 0.12) for i in range(25)]
+    paper.set_candles_override("HYPE", bull_1h)
+    paper.set_price_override("HYPE", 21.20)
+    await engine.tick()
+
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "HOLDING"
+        assert st.position_size > 0
+        assert st.stop_reason is None
+        assert st.strategy_peak_price == pytest.approx(21.20)

@@ -49,6 +49,10 @@ class Strategy(Base):
     trailing_stop_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 0 = disabled
     max_drawdown_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 0 = disabled
     reversal_stop_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 0 = disabled; e.g. 20.0 = 20% trend reversal
+    on_reversal: Mapped[str] = mapped_column(String(20), nullable=False, default="TREND_WAIT")  # TREND_WAIT | STOP
+    trend_recovery_interval: Mapped[str] = mapped_column(String(8), nullable=False, default="1h")  # 15m | 1h | 4h
+    trend_recovery_rebound_pct: Mapped[float] = mapped_column(Float, nullable=False, default=5.0)
+    trend_recovery_reset_margin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     on_stop_loss: Mapped[str] = mapped_column(String(24), nullable=False, default="STOP")  # STOP | COOLDOWN_REOPEN
     cooldown_sec: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
 

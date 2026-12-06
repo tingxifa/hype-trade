@@ -73,6 +73,10 @@ def init_db(target_engine=None) -> None:
                     ("last_stop_price", "FLOAT"),
                     ("reentry_extreme_price", "FLOAT"),
                     ("stop_reason", "TEXT"),
+                    ("on_reversal", "VARCHAR(20) NOT NULL DEFAULT 'TREND_WAIT'"),
+                    ("trend_recovery_interval", "VARCHAR(8) NOT NULL DEFAULT '1h'"),
+                    ("trend_recovery_rebound_pct", "FLOAT NOT NULL DEFAULT 5.0"),
+                    ("trend_recovery_reset_margin", "BOOLEAN NOT NULL DEFAULT 0"),
                 ]
                 for col_name, col_def in migrations:
                     if col_name not in st_cols:

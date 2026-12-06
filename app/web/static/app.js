@@ -513,7 +513,7 @@ function hypeApp() {
     },
 
     activeStrategies() {
-      const activeSet = new Set(["OPENING", "HOLDING", "ROLLING_CLOSE", "ROLLING_ADD", "CLOSING", "COOLDOWN"]);
+      const activeSet = new Set(["OPENING", "HOLDING", "ROLLING_CLOSE", "ROLLING_ADD", "CLOSING", "COOLDOWN", "TREND_WAIT"]);
       return this.strategies.filter((s) => activeSet.has(s.status));
     },
 
@@ -525,7 +525,7 @@ function hypeApp() {
     },
 
     filteredStrategies() {
-      const activeSet = new Set(["OPENING", "HOLDING", "ROLLING_CLOSE", "ROLLING_ADD", "CLOSING", "COOLDOWN"]);
+      const activeSet = new Set(["OPENING", "HOLDING", "ROLLING_CLOSE", "ROLLING_ADD", "CLOSING", "COOLDOWN", "TREND_WAIT"]);
       if (this.strategyFilter === "ACTIVE") return this.strategies.filter((s) => activeSet.has(s.status));
       if (this.strategyFilter === "STOPPED") return this.strategies.filter((s) => !activeSet.has(s.status));
       return this.strategies;
@@ -560,6 +560,10 @@ function hypeApp() {
         trailing_stop_pct: 0,
         max_drawdown_pct: 0,
         reversal_stop_pct: 20,
+        on_reversal: "TREND_WAIT",
+        trend_recovery_interval: "1h",
+        trend_recovery_rebound_pct: 5,
+        trend_recovery_reset_margin: false,
         on_stop_loss: "COOLDOWN_REOPEN",
         cooldown_sec: 60,
         reentry_mode: "REBOUND",
@@ -609,6 +613,10 @@ function hypeApp() {
         trailing_stop_pct: st.trailing_stop_pct,
         max_drawdown_pct: st.max_drawdown_pct,
         reversal_stop_pct: st.reversal_stop_pct ?? 0,
+        on_reversal: st.on_reversal || "TREND_WAIT",
+        trend_recovery_interval: st.trend_recovery_interval || "1h",
+        trend_recovery_rebound_pct: st.trend_recovery_rebound_pct ?? 5,
+        trend_recovery_reset_margin: st.trend_recovery_reset_margin ?? false,
         on_stop_loss: st.on_stop_loss,
         cooldown_sec: st.cooldown_sec ?? 30,
         reentry_mode: st.reentry_mode || "REBOUND",
@@ -678,6 +686,7 @@ function hypeApp() {
           "trailing_stop_pct",
           "max_drawdown_pct",
           "reversal_stop_pct",
+          "trend_recovery_rebound_pct",
           "cooldown_sec",
           "max_consecutive_losses",
         ]) {
@@ -963,6 +972,7 @@ function hypeApp() {
         ROLLING_ADD: "浮盈加仓中",
         CLOSING: "平仓中",
         COOLDOWN: "企稳观察中",
+        TREND_WAIT: "大周期休眠中",
         PAUSED: "已暂停",
         STOPPED: "已停止",
         ERROR: "异常暂停",
@@ -981,7 +991,7 @@ function hypeApp() {
     },
     statusBadgeClass(s) {
       if (["HOLDING"].includes(s)) return "badge-green";
-      if (["OPENING", "ROLLING_CLOSE", "ROLLING_ADD", "CLOSING"].includes(s)) return "badge-blue";
+      if (["OPENING", "ROLLING_CLOSE", "ROLLING_ADD", "CLOSING", "TREND_WAIT"].includes(s)) return "badge-blue";
       if (["PAUSED", "COOLDOWN"].includes(s)) return "badge-amber";
       if (s === "ERROR") return "badge-red";
       return "badge-gray";

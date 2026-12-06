@@ -386,7 +386,7 @@
                 </div>
 
                 <!-- A. Holding / Opening Live Price & Dual Table -->
-                <div x-show="st.status !== 'COOLDOWN'" class="bg-[#0d131b] rounded-lg border border-[#1f2c3b] overflow-hidden font-mono-num">
+                <div x-show="!['COOLDOWN','TREND_WAIT'].includes(st.status)" class="bg-[#0d131b] rounded-lg border border-[#1f2c3b] overflow-hidden font-mono-num">
                   <!-- Top Row: Current Live Price -->
                   <div class="px-3 py-2 border-b border-[#1a2533] flex items-center justify-between">
                     <span class="text-[11px] text-slate-400 font-sans">当前现价</span>
@@ -426,13 +426,18 @@
                   </div>
                 </div>
 
-                <!-- B. Smart Re-Entry Stabilization Monitor Panel (when in COOLDOWN) -->
-                <div x-show="st.status === 'COOLDOWN'" class="bg-[#0d131b] rounded-lg border border-amber-500/35 overflow-hidden font-mono-num">
-                  <div class="px-3 py-2 border-b border-[#1a2533] flex items-center justify-between bg-amber-950/20">
-                    <span class="text-[11px] text-amber-300 font-sans font-semibold" x-text="'企稳监测 · ' + reentryModeLabel(st.reentry_mode)"></span>
+                <!-- B. Smart Re-Entry / Macro Trend Hibernation Monitor Panel (COOLDOWN or TREND_WAIT) -->
+                <div x-show="['COOLDOWN','TREND_WAIT'].includes(st.status)"
+                     class="bg-[#0d131b] rounded-lg overflow-hidden font-mono-num border"
+                     :class="st.status === 'TREND_WAIT' ? 'border-indigo-400/45' : 'border-amber-500/35'">
+                  <div class="px-3 py-2 border-b border-[#1a2533] flex items-center justify-between"
+                       :class="st.status === 'TREND_WAIT' ? 'bg-indigo-950/35' : 'bg-amber-950/20'">
+                    <span class="text-[11px] font-sans font-semibold"
+                          :class="st.status === 'TREND_WAIT' ? 'text-indigo-300' : 'text-amber-300'"
+                          x-text="st.status === 'TREND_WAIT' ? ('大周期休眠 · ' + (st.trend_recovery_interval || '1h') + ' 趋势恢复监测') : ('企稳监测 · ' + reentryModeLabel(st.reentry_mode))"></span>
                     <div class="flex items-center gap-2">
                       <span class="text-sm font-bold text-sky-300" x-text="fmtPrice(st.live?.current_price)"></span>
-                      <span x-show="st.max_consecutive_losses > 0" class="badge badge-amber text-[10px]"
+                      <span x-show="st.status === 'COOLDOWN' && st.max_consecutive_losses > 0" class="badge badge-amber text-[10px]"
                             x-text="'连亏 ' + (st.consecutive_losses || 0) + '/' + st.max_consecutive_losses"></span>
                     </div>
                   </div>
@@ -440,17 +445,17 @@
                     <div class="p-2.5 space-y-1.5">
                       <div>
                         <div class="text-slate-500 text-[10px] font-sans" x-text="st.side === 'LONG' ? '观察期最低价 (防接飞刀)' : '观察期最高价 (防追高)'"></div>
-                        <div class="text-amber-300 font-semibold" x-text="fmtPrice(st.reentry_extreme_price)"></div>
+                        <div class="font-semibold" :class="st.status === 'TREND_WAIT' ? 'text-indigo-300' : 'text-amber-300'" x-text="fmtPrice(st.reentry_extreme_price)"></div>
                       </div>
                       <div class="pt-1 border-t border-[#182330]">
-                        <div class="text-slate-500 text-[10px] font-sans">止损离场价</div>
+                        <div class="text-slate-500 text-[10px] font-sans" x-text="st.status === 'TREND_WAIT' ? '大反转平仓价' : '止损离场价'"></div>
                         <div class="text-slate-300 font-semibold" x-text="fmtPrice(st.last_stop_price)"></div>
                       </div>
                     </div>
                     <div class="p-2.5 space-y-1.5">
                       <div>
-                        <div class="text-slate-500 text-[10px] font-sans">企稳重开触发价</div>
-                        <div class="text-emerald-300 font-semibold" x-text="st.live?.reentry_trigger_price ? fmtPrice(st.live.reentry_trigger_price) : '按K线信号'"></div>
+                        <div class="text-slate-500 text-[10px] font-sans" x-text="st.status === 'TREND_WAIT' ? '最小反弹参考价' : '企稳重开触发价'"></div>
+                        <div class="text-emerald-300 font-semibold" x-text="st.live?.reentry_trigger_price ? fmtPrice(st.live.reentry_trigger_price) : '按均线/K线'"></div>
                       </div>
                       <div class="pt-1 border-t border-[#182330]">
                         <div class="text-slate-500 text-[10px] font-sans">策略累计净盈亏</div>
@@ -462,7 +467,7 @@
                 </div>
 
                 <!-- Centered Dual-Zone Progress Bar (when Holding) -->
-                <div x-show="st.status !== 'COOLDOWN'">
+                <div x-show="!['COOLDOWN','TREND_WAIT'].includes(st.status)">
                   <div class="flex justify-between text-[11px] font-mono-num mb-1">
                     <span class="text-rose-400" x-text="'止损: ' + (st.live?.stop_loss_price ? fmtPrice(st.live.stop_loss_price) : '无') + (st.stop_loss_ref === 'ANCHOR' && st.roll_mode === 'ADD_ON' ? ' (保盈)' : '')"></span>
                     <span :class="(st.live?.stop_loss_progress_pct || 0) > 0 ? 'text-rose-300' : 'text-emerald-300'"
@@ -491,14 +496,18 @@
                   </div>
                 </div>
 
-                <!-- Stabilization Progress Bar (when in COOLDOWN) -->
-                <div x-show="st.status === 'COOLDOWN'" class="space-y-1">
+                <!-- Stabilization / Macro Recovery Progress Bar (COOLDOWN or TREND_WAIT) -->
+                <div x-show="['COOLDOWN','TREND_WAIT'].includes(st.status)" class="space-y-1">
                   <div class="flex justify-between text-[11px] font-mono-num">
-                    <span class="text-amber-300 font-sans truncate" x-text="st.live?.reentry_status_text || '正在监听实时行情企稳信号...'"></span>
+                    <span class="font-sans truncate"
+                          :class="st.status === 'TREND_WAIT' ? 'text-indigo-300' : 'text-amber-300'"
+                          x-text="st.live?.reentry_status_text || '正在监听实时行情信号...'"></span>
                     <span class="text-emerald-300 shrink-0 ml-2" x-text="fmtNum(st.live?.reentry_progress_pct || 0, 0) + '%'"></span>
                   </div>
-                  <div class="w-full h-2 bg-[#0d131b] rounded-full overflow-hidden border border-amber-500/30">
-                    <div class="h-full bg-amber-400 transition-all duration-300"
+                  <div class="w-full h-2 bg-[#0d131b] rounded-full overflow-hidden border"
+                       :class="st.status === 'TREND_WAIT' ? 'border-indigo-400/35' : 'border-amber-500/30'">
+                    <div class="h-full transition-all duration-300"
+                         :class="st.status === 'TREND_WAIT' ? 'bg-indigo-400' : 'bg-amber-400'"
                          :style="'width:' + Math.min(100, st.live?.reentry_progress_pct || 0) + '%'"></div>
                   </div>
                   <div x-show="st.live?.reentry_candle_summary" class="text-[10px] text-sky-300 font-mono-num"
@@ -518,7 +527,8 @@
                 <!-- Quick Actions (Guest: View Roll Timeline only | Admin: Full controls) -->
                 <div class="flex items-center gap-1.5 pt-2 border-t border-[#223040]">
                   <button @click="openDetailModal(st)" class="btn-ghost text-xs flex-1">滚仓链路</button>
-                  <button x-show="auth.authenticated && st.status === 'COOLDOWN'" @click="forceReopen(st.id)" class="btn-primary text-xs px-2.5 py-1">立即重开</button>
+                  <button x-show="auth.authenticated && ['COOLDOWN','TREND_WAIT'].includes(st.status)" @click="forceReopen(st.id)" class="btn-primary text-xs px-2.5 py-1"
+                          x-text="st.status === 'TREND_WAIT' ? '立即唤醒' : '立即重开'"></button>
                   <button x-show="auth.authenticated && st.status === 'HOLDING'" @click="manualRoll(st.id)" class="btn-ghost text-xs text-emerald-300">立即滚仓</button>
                   <button x-show="auth.authenticated" @click="pauseStrategy(st.id)" class="btn-ghost text-xs text-amber-300">暂停</button>
                   <button x-show="auth.authenticated && st.position_size > 0" @click="closeStrategy(st.id)" class="btn-danger text-xs">平仓</button>
@@ -613,7 +623,7 @@
                     <td class="py-3 px-2 text-right">
                       <div class="inline-flex flex-wrap justify-end gap-1">
                         <button x-show="auth.authenticated && ['IDLE','PAUSED','STOPPED','ERROR'].includes(st.status)" @click="startStrategy(st.id)" class="btn-primary text-xs px-2.5 py-1">启动</button>
-                        <button x-show="auth.authenticated && ['OPENING','HOLDING','ROLLING_CLOSE','ROLLING_ADD','COOLDOWN'].includes(st.status)" @click="pauseStrategy(st.id)" class="btn-ghost text-xs px-2.5 py-1 text-amber-300">暂停</button>
+                        <button x-show="auth.authenticated && ['OPENING','HOLDING','ROLLING_CLOSE','ROLLING_ADD','COOLDOWN','TREND_WAIT'].includes(st.status)" @click="pauseStrategy(st.id)" class="btn-ghost text-xs px-2.5 py-1 text-amber-300">暂停</button>
                         <button x-show="auth.authenticated && st.position_size > 0" @click="closeStrategy(st.id)" class="btn-danger text-xs px-2.5 py-1">平仓</button>
                         <button @click="openDetailModal(st)" class="btn-ghost text-xs px-2.5 py-1">详情</button>
                         <button x-show="auth.authenticated" @click="openEditModal(st)" class="btn-ghost text-xs px-2.5 py-1">编辑</button>
@@ -1196,26 +1206,63 @@
                 </div>
               </div>
 
-              <!-- Auto-Pause / Auto-Stop Strategy Rules -->
-              <div class="pt-2.5 border-t border-[#1e2c3c] grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div>
-                  <label class="text-[11px] text-emerald-300 block mb-1">累计盈利达 % 止盈 (0=关)</label>
-                  <input type="number" step="5" min="0" x-model.number="form.take_profit_pct" placeholder="如 50 表示+50%" class="input-dark font-mono-num" />
+              <!-- Auto-Pause / Auto-Stop & Macro Trend Recovery Rules -->
+              <div class="pt-2.5 border-t border-[#1e2c3c] space-y-2.5">
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label class="text-[11px] text-emerald-300 block mb-1">累计盈利达 % 止盈 (0=关)</label>
+                    <input type="number" step="5" min="0" x-model.number="form.take_profit_pct" placeholder="如 100 表示+100%" class="input-dark font-mono-num" />
+                  </div>
+                  <div>
+                    <label class="text-[11px] text-emerald-300 block mb-1">达成盈利后动作</label>
+                    <select x-model="form.on_take_profit" class="input-dark">
+                      <option value="PAUSE">平仓并自动暂停</option>
+                      <option value="STOP">平仓并永久结束</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="text-[11px] text-amber-300 block mb-1">行情大反转 % (0=关)</label>
+                    <input type="number" step="1" min="0" max="95" x-model.number="form.reversal_stop_pct" placeholder="如 20 表示反转20%" class="input-dark font-mono-num" />
+                  </div>
+                  <div>
+                    <label class="text-[11px] text-slate-400 block mb-1">总权益最大回撤 % (0=关)</label>
+                    <input type="number" step="1" min="0" max="95" x-model.number="form.max_drawdown_pct" class="input-dark font-mono-num" />
+                  </div>
                 </div>
-                <div>
-                  <label class="text-[11px] text-emerald-300 block mb-1">达成盈利后动作</label>
-                  <select x-model="form.on_take_profit" class="input-dark">
-                    <option value="PAUSE">平仓并自动暂停</option>
-                    <option value="STOP">平仓并永久结束</option>
-                  </select>
-                </div>
-                <div>
-                  <label class="text-[11px] text-amber-300 block mb-1">行情大反转 % 结束 (0=关)</label>
-                  <input type="number" step="1" min="0" max="95" x-model.number="form.reversal_stop_pct" placeholder="如 20 表示反转20%" class="input-dark font-mono-num" title="从策略运行以来最高/最低价反向波动超过该百分比时，立即清仓并永久结束策略（不再冷却重开）" />
-                </div>
-                <div>
-                  <label class="text-[11px] text-slate-400 block mb-1">总权益最大回撤 % (0=关)</label>
-                  <input type="number" step="1" min="0" max="95" x-model.number="form.max_drawdown_pct" class="input-dark font-mono-num" />
+
+                <!-- Macro Trend Recovery Config (when reversal_stop_pct > 0) -->
+                <div x-show="Number(form.reversal_stop_pct) > 0" class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-[#182433]">
+                  <div>
+                    <label class="text-[11px] text-indigo-300 block mb-1">大反转后动作</label>
+                    <select x-model="form.on_reversal" class="input-dark">
+                      <option value="TREND_WAIT">大周期休眠，趋势恢复重启 (推荐)</option>
+                      <option value="STOP">直接永久结束策略</option>
+                    </select>
+                  </div>
+                  <template x-if="form.on_reversal === 'TREND_WAIT'">
+                    <div>
+                      <label class="text-[11px] text-indigo-300 block mb-1">大周期趋势 K 线 (EMA7/20)</label>
+                      <select x-model="form.trend_recovery_interval" class="input-dark font-mono-num">
+                        <option value="15m">15m (偏灵敏)</option>
+                        <option value="1h">1h (推荐标准)</option>
+                        <option value="4h">4h (大波段最稳)</option>
+                      </select>
+                    </div>
+                  </template>
+                  <template x-if="form.on_reversal === 'TREND_WAIT'">
+                    <div>
+                      <label class="text-[11px] text-indigo-300 block mb-1">休眠期最小反弹 % (0=仅看均线)</label>
+                      <input type="number" step="0.5" min="0" max="50" x-model.number="form.trend_recovery_rebound_pct" class="input-dark font-mono-num" />
+                    </div>
+                  </template>
+                  <template x-if="form.on_reversal === 'TREND_WAIT'">
+                    <div class="flex items-end pb-1.5">
+                      <label class="flex items-center gap-2 text-xs cursor-pointer" title="勾选后，趋势恢复重启时把超出初始本金的利润锁进抽水利润，仅用初始本金重新滚动">
+                        <input type="checkbox" x-model="form.trend_recovery_reset_margin" class="accent-indigo-400" />
+                        <span>唤醒时重置回初始本金</span>
+                      </label>
+                    </div>
+                  </template>
                 </div>
               </div>
             </div>

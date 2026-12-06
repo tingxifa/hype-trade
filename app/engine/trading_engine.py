@@ -1689,15 +1689,33 @@ class TradingEngine:
 
         if isinstance(self.client, PaperExchangeClient):
             total_realized = self.client.realized_pnl
+            init_bal = self.client.initial_balance
+        else:
+            init_bal = None
+
+        total_notional = 0.0
+        for s in strats:
+            if s.position_size > 0:
+                px = self._mids.get(s.symbol) or s.entry_price or 0.0
+                total_notional += s.position_size * px
+
+        margin_util_pct = (acct.total_margin_used / acct.equity * 100.0) if acct.equity > 0 else 0.0
+        total_pnl_all = total_realized + acct.unrealized_pnl
+        total_return_pct = ((acct.equity - init_bal) / init_bal * 100.0) if (init_bal and init_bal > 0) else None
+
         feed_status = self.client.get_feed_status() if hasattr(self.client, "get_feed_status") else {}
         return {
             "trading_mode": self.trading_mode,
-            "paper_initial_balance": round(self.client.initial_balance, 2) if isinstance(self.client, PaperExchangeClient) else None,
+            "paper_initial_balance": round(init_bal, 2) if init_bal is not None else None,
             "account_equity": round(acct.equity, 2),
             "available_balance": round(acct.available_balance, 2),
             "total_margin_used": round(acct.total_margin_used, 2),
+            "margin_utilization_pct": round(margin_util_pct, 1),
+            "total_notional_value": round(total_notional, 2),
             "unrealized_pnl": round(acct.unrealized_pnl, 2),
             "total_realized_pnl": round(total_realized, 2),
+            "total_pnl": round(total_pnl_all, 2),
+            "total_return_pct": round(total_return_pct, 2) if total_return_pct is not None else None,
             "total_fees": round(total_fees, 4),
             "total_locked_profit": round(total_locked, 2),
             "total_rolls": total_rolls,

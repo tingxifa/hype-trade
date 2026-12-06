@@ -28,9 +28,45 @@ body {
 }
 
 .card {
-  background: var(--bg-card);
+  background: linear-gradient(180deg, #131b25 0%, #10161f 100%);
   border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.22);
+}
+
+.hero-card {
+  background: radial-gradient(circle at top left, rgba(80, 227, 194, 0.07), transparent 45%),
+              linear-gradient(180deg, #141d29 0%, #10161f 100%);
+  border: 1px solid #263648;
+  border-radius: 16px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.32);
+}
+
+.kpi-tile {
+  background: rgba(11, 16, 23, 0.72);
+  border: 1px solid #1e2c3c;
   border-radius: 12px;
+  padding: 14px 16px;
+  transition: border-color 0.15s;
+}
+
+.kpi-tile:hover {
+  border-color: #2c4159;
+}
+
+.op-sign {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: #172230;
+  border: 1px solid #283a4f;
+  color: #7c93ad;
+  font-weight: 700;
+  font-size: 13px;
+  flex-shrink: 0;
 }
 
 .panel-inset {

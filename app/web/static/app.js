@@ -21,6 +21,7 @@ function hypeApp() {
     tab: "dashboard",
     orderSubTab: "cycles",
     strategyFilter: "ALL",
+    dashboardCardFilter: "ALL",
     logLevelFilter: "",
     wsConnected: false,
     ws: null,
@@ -29,11 +30,16 @@ function hypeApp() {
 
     summary: {
       trading_mode: "PAPER",
+      paper_initial_balance: null,
       account_equity: 0,
       available_balance: 0,
       total_margin_used: 0,
+      margin_utilization_pct: 0,
+      total_notional_value: 0,
       unrealized_pnl: 0,
       total_realized_pnl: 0,
+      total_pnl: 0,
+      total_return_pct: null,
       total_fees: 0,
       total_locked_profit: 0,
       total_rolls: 0,
@@ -508,6 +514,13 @@ function hypeApp() {
     activeStrategies() {
       const activeSet = new Set(["OPENING", "HOLDING", "ROLLING_CLOSE", "ROLLING_ADD", "CLOSING", "COOLDOWN"]);
       return this.strategies.filter((s) => activeSet.has(s.status));
+    },
+
+    filteredActiveStrategies() {
+      const list = this.activeStrategies();
+      if (this.dashboardCardFilter === "PROFIT") return list.filter((s) => (s.live?.total_pnl || 0) >= 0);
+      if (this.dashboardCardFilter === "LOSS") return list.filter((s) => (s.live?.total_pnl || 0) < 0);
+      return list;
     },
 
     filteredStrategies() {

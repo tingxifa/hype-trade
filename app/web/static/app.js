@@ -8,7 +8,6 @@ function hypeApp() {
     },
     viewMode: "",
     envSwitching: false,
-    mainnetConfirmOpen: false,
     loginModalOpen: false,
     loginForm: {
       username: "admin",
@@ -371,10 +370,6 @@ function hypeApp() {
       }
 
       if (targetMode === this.summary.active_engine_mode && targetMode === this.summary.trading_mode) return;
-      if (targetMode === "MAINNET") {
-        this.mainnetConfirmOpen = true;
-        return;
-      }
       await this.executeEnvironmentSwitch(targetMode);
     },
 

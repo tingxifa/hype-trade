@@ -1539,15 +1539,23 @@ class TradingEngine:
         close_fee = res.fee
         net_after_close = gross_pnl - close_fee
 
-        kept = 0.0
-        if net_after_close > 0 and st.profit_keep_ratio > 0:
-            kept = net_after_close * st.profit_keep_ratio
-        reinvest = net_after_close - kept
-
-        st.locked_profit += kept
-        st.current_margin = max(0.0, st.current_margin + reinvest)
         st.total_realized_pnl += net_after_close
         st.total_fees += close_fee
+        kept = 0.0
+        if st.roll_mode == "ADD_ON":
+            equity_avail = max(0.0, st.initial_margin + st.total_realized_pnl - st.locked_profit)
+            round_gain = equity_avail - st.current_margin
+            if round_gain > 0 and st.profit_keep_ratio > 0:
+                kept = round_gain * st.profit_keep_ratio
+            st.locked_profit += kept
+            st.current_margin = max(0.0, equity_avail - kept)
+        else:
+            if net_after_close > 0 and st.profit_keep_ratio > 0:
+                kept = net_after_close * st.profit_keep_ratio
+            reinvest = net_after_close - kept
+            st.locked_profit += kept
+            st.current_margin = max(0.0, st.current_margin + reinvest)
+
         st.current_roll_count += 1
         if net_after_close > 0:
             st.consecutive_losses = 0
@@ -1565,9 +1573,14 @@ class TradingEngine:
         )
         if open_cycle:
             open_cycle.exit_price = fill_px
-            open_cycle.gross_pnl = round(gross_pnl, 4)
             open_cycle.fee = round(open_cycle.fee + close_fee, 4)
-            open_cycle.net_pnl = round(gross_pnl - open_cycle.fee, 4)
+            if st.roll_mode == "ADD_ON" and open_cycle.margin_used > 0:
+                round_net = (st.current_margin + kept) - open_cycle.margin_used
+                open_cycle.net_pnl = round(round_net, 4)
+                open_cycle.gross_pnl = round(round_net + close_fee, 4)
+            else:
+                open_cycle.gross_pnl = round(gross_pnl, 4)
+                open_cycle.net_pnl = round(gross_pnl - open_cycle.fee, 4)
             open_cycle.profit_locked = round(kept, 4)
             open_cycle.close_reason = "ROLL"
             open_cycle.closed_at = utcnow()
@@ -1638,17 +1651,23 @@ class TradingEngine:
         ref_px = limit_px if (use_limit and limit_px) else price
         add_notional = add_margin * st.leverage
 
-        if add_notional < 10.0:
+        add_sz_raw = add_notional / ref_px
+        add_sz_rounded = round_size_hl(add_sz_raw, sz_dec)
+        actual_add_notional = add_sz_rounded * ref_px
+
+        if add_notional < 10.0 or actual_add_notional < 10.0 or add_sz_rounded <= 0:
+            eff_notional = min(add_notional, actual_add_notional) if add_sz_rounded > 0 else add_notional
             self._log_event(
                 st.id,
-                "WARN",
-                "ADD_MIN_NOTIONAL",
-                f"浮盈加仓增量名义价值 ${add_notional:.2f} < $10，跳过本次加仓继续持仓累积",
+                "INFO",
+                "ADD_FALLBACK_CLOSE_REOPEN",
+                f"浮盈加仓增量名义价值 ${eff_notional:.2f} < $10，自动转为平仓重开滚仓",
             )
-            st.status = "HOLDING"
+            st.status = "ROLLING_CLOSE"
+            await self._handle_rolling_close(db, st, price)
             return
 
-        add_sz = add_notional / ref_px
+        add_sz = add_sz_raw
         self._pending_add_info[st.id] = (add_margin, kept)
 
         rec, res = await self._place_order_and_record(

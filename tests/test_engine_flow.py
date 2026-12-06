@@ -678,3 +678,35 @@ async def test_macro_trend_wait_hibernation_and_auto_wake(env):
         assert st.position_size > 0
         assert st.stop_reason is None
         assert st.strategy_peak_price == pytest.approx(21.20)
+
+
+@pytest.mark.asyncio
+async def test_addon_small_notional_falls_back_to_close_reopen(env):
+    """When ADD_ON incremental notional < $10, automatically falls back to CLOSE_REOPEN roll with exact equity."""
+    sf, paper, engine = env
+    # Small margin ($30) * 5x = $150 notional. +5% ROE -> +$1.50 profit -> $1.50 * 5 = $7.50 < $10!
+    sid = _create_strategy(
+        sf,
+        initial_margin=30.0,
+        leverage=5,
+        roll_mode="ADD_ON",
+        trigger_type="NET_ROE_PCT",
+        trigger_pct=5.0,
+    )
+    await engine.start_strategy(sid)
+
+    # Price rises +1.1% (20.0 -> 20.22) -> ROE ~ +5.5% -> profit ~$1.65 -> add notional ~$8.25 < $10 -> fallback ROLLING_CLOSE!
+    paper.set_price_override("HYPE", 20.22)
+    await engine.tick()
+
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "HOLDING"
+        assert st.roll_mode == "ADD_ON"  # keeps ADD_ON mode for future larger rounds
+        assert st.current_roll_count == 1
+        assert st.current_margin > 31.0  # profits compounded into next round margin!
+        assert st.entry_price == pytest.approx(20.22, rel=1e-2)
+
+    summary = await engine.get_dashboard_summary()
+    expected_eq = 10000.0 + summary["total_realized_pnl"] + summary["unrealized_pnl"]
+    assert summary["account_equity"] == pytest.approx(expected_eq, abs=0.05)

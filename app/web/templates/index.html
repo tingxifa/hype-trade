@@ -353,14 +353,14 @@
                   </div>
                 </div>
 
-                <!-- Centered Dual-Zone Progress Bar (Left Red = Stop-Loss, Center = Entry, Right Green = Next Roll) -->
+                <!-- Centered Dual-Zone Progress Bar (Left Red = Stop-Loss, Center = SL Ref, Right Green = Next Roll) -->
                 <div>
                   <div class="flex justify-between text-[11px] font-mono-num mb-1">
-                    <span class="text-rose-400" x-text="'止损: ' + (st.live?.stop_loss_price ? fmtPrice(st.live.stop_loss_price) : '无')"></span>
-                    <span :class="(st.live?.unrealized_pnl || 0) >= 0 ? 'text-emerald-300' : 'text-rose-300'"
-                          x-text="(st.live?.unrealized_pnl || 0) >= 0
-                            ? ('滚仓进度 ' + fmtNum(st.live?.roll_progress_pct || 0, 1) + '%')
-                            : ('距止损 ' + fmtNum(st.live?.stop_loss_progress_pct || 0, 1) + '%')"></span>
+                    <span class="text-rose-400" x-text="'止损: ' + (st.live?.stop_loss_price ? fmtPrice(st.live.stop_loss_price) : '无') + (st.stop_loss_ref === 'ANCHOR' && st.roll_mode === 'ADD_ON' ? ' (保盈)' : '')"></span>
+                    <span :class="(st.live?.stop_loss_progress_pct || 0) > 0 ? 'text-rose-300' : 'text-emerald-300'"
+                          x-text="(st.live?.stop_loss_progress_pct || 0) > 0
+                            ? ('距止损 ' + fmtNum(st.live?.stop_loss_progress_pct || 0, 1) + '%')
+                            : ('滚仓进度 ' + fmtNum(st.live?.roll_progress_pct || 0, 1) + '%')"></span>
                     <span class="text-emerald-400" x-text="'滚仓价: ' + fmtPrice(st.live?.next_roll_price)"></span>
                   </div>
                   <div class="relative w-full h-2.5 bg-[#0d131b] rounded-full overflow-hidden border border-[#223040] flex">
@@ -374,6 +374,12 @@
                       <div class="h-full bg-emerald-400 transition-all duration-200"
                            :style="'width:' + Math.min(100, st.live?.roll_progress_pct || 0) + '%'"></div>
                     </div>
+                  </div>
+                  <div x-show="st.take_profit_pct > 0 || st.reversal_stop_pct > 0" class="flex flex-wrap gap-2 mt-1.5 text-[10px] font-mono-num text-slate-400">
+                    <span x-show="st.take_profit_pct > 0" class="text-emerald-300/90"
+                          x-text="'止盈目标: +' + st.take_profit_pct + '% (' + (st.on_take_profit === 'PAUSE' ? '暂停' : '结束') + ')'"></span>
+                    <span x-show="st.reversal_stop_pct > 0" class="text-amber-300/90"
+                          x-text="'大反转结束: -' + st.reversal_stop_pct + '%' + (st.live?.reversal_stop_price ? ' (' + fmtPrice(st.live.reversal_stop_price) + ')' : '')"></span>
                   </div>
                 </div>
 
@@ -453,8 +459,11 @@
                     <td class="py-3 px-2">
                       <div x-text="st.order_type === 'MARKET' ? '市价单 (IOC)' : ('限价偏移 ' + st.entry_offset_pct + '% / ' + st.exit_offset_pct + '%')"></div>
                       <div class="text-rose-300 font-mono-num mt-0.5"
-                           x-text="st.stop_loss_type === 'NONE' ? '无固定止损' : ('止损: ' + (st.stop_loss_type === 'ROE_PCT' ? 'ROE -' : '反向价格 -') + st.stop_loss_pct + '%')"></div>
-                      <div x-show="st.trailing_stop_pct > 0" class="text-amber-300 font-mono-num" x-text="'移动止损: ' + st.trailing_stop_pct + '%'"></div>
+                           x-text="st.stop_loss_type === 'NONE' ? '无固定止损' : ('止损: ' + (st.stop_loss_type === 'ROE_PCT' ? 'ROE -' : '反向价格 -') + st.stop_loss_pct + '% (' + (st.stop_loss_ref === 'ANCHOR' ? '锚定保盈' : '均价') + ')')"></div>
+                      <div x-show="st.take_profit_pct > 0" class="text-emerald-300 font-mono-num"
+                           x-text="'盈利 +' + st.take_profit_pct + '% 自动' + (st.on_take_profit === 'PAUSE' ? '暂停' : '结束')"></div>
+                      <div x-show="st.reversal_stop_pct > 0" class="text-amber-300 font-mono-num"
+                           x-text="'反转 -' + st.reversal_stop_pct + '% 自动结束'"></div>
                     </td>
                     <td class="py-3 px-2 font-mono-num">
                       <div>现价 <span class="text-sky-300" x-text="fmtPrice(st.live?.current_price)"></span></div>
@@ -967,12 +976,12 @@
               </div>
             </div>
 
-            <!-- Group 4: Reverse Stop-Loss & Risk -->
+            <!-- Group 4: Reverse Stop-Loss & Auto-Stop Protection -->
             <div class="panel-inset p-3.5 space-y-3">
-              <div class="text-xs font-semibold text-rose-400">4. 反向止损与风控保护</div>
+              <div class="text-xs font-semibold text-rose-400">4. 反向止损与自动停止/暂停策略</div>
               <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div>
-                  <label class="text-[11px] text-slate-400 block mb-1">反向止损模式</label>
+                  <label class="text-[11px] text-slate-400 block mb-1">单轮止损模式</label>
                   <select x-model="form.stop_loss_type" @change="onFormChange()" class="input-dark">
                     <option value="ROE_PCT">按保证金亏损 ROE %</option>
                     <option value="PRICE_PCT">按价格反向波动 %</option>
@@ -983,13 +992,12 @@
                   <label class="text-[11px] text-slate-400 block mb-1" x-text="form.stop_loss_type==='ROE_PCT' ? '亏损达多少%止损' : '反向波动多少%止损'"></label>
                   <input type="number" step="0.5" min="0.1" x-model.number="form.stop_loss_pct" @input="onFormChange()" class="input-dark font-mono-num" />
                 </div>
-                <div>
-                  <label class="text-[11px] text-slate-400 block mb-1">移动止损回撤 % (0=关)</label>
-                  <input type="number" step="0.5" min="0" x-model.number="form.trailing_stop_pct" class="input-dark font-mono-num" />
-                </div>
-                <div>
-                  <label class="text-[11px] text-slate-400 block mb-1">总权益最大回撤 % (0=关)</label>
-                  <input type="number" step="1" min="0" max="95" x-model.number="form.max_drawdown_pct" class="input-dark font-mono-num" />
+                <div x-show="form.stop_loss_type !== 'NONE'">
+                  <label class="text-[11px] text-slate-400 block mb-1">止损基准价 (滚仓保盈)</label>
+                  <select x-model="form.stop_loss_ref" class="input-dark">
+                    <option value="ANCHOR">跟随每轮锚定价 (保盈推荐)</option>
+                    <option value="ENTRY">固定按开仓均价</option>
+                  </select>
                 </div>
                 <div>
                   <label class="text-[11px] text-slate-400 block mb-1">触发止损后动作</label>
@@ -1001,6 +1009,33 @@
                 <div x-show="form.on_stop_loss === 'COOLDOWN_REOPEN'">
                   <label class="text-[11px] text-slate-400 block mb-1">冷却时长 (秒)</label>
                   <input type="number" min="5" x-model.number="form.cooldown_sec" class="input-dark font-mono-num" />
+                </div>
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">移动止损回撤 % (0=关)</label>
+                  <input type="number" step="0.5" min="0" x-model.number="form.trailing_stop_pct" class="input-dark font-mono-num" />
+                </div>
+              </div>
+
+              <!-- Auto-Pause / Auto-Stop Strategy Rules -->
+              <div class="pt-2.5 border-t border-[#1e2c3c] grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label class="text-[11px] text-emerald-300 block mb-1">累计盈利达 % 止盈 (0=关)</label>
+                  <input type="number" step="5" min="0" x-model.number="form.take_profit_pct" placeholder="如 50 表示+50%" class="input-dark font-mono-num" />
+                </div>
+                <div>
+                  <label class="text-[11px] text-emerald-300 block mb-1">达成盈利后动作</label>
+                  <select x-model="form.on_take_profit" class="input-dark">
+                    <option value="PAUSE">平仓并自动暂停</option>
+                    <option value="STOP">平仓并永久结束</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="text-[11px] text-amber-300 block mb-1">行情大反转 % 结束 (0=关)</label>
+                  <input type="number" step="1" min="0" max="95" x-model.number="form.reversal_stop_pct" placeholder="如 20 表示反转20%" class="input-dark font-mono-num" title="从策略运行以来最高/最低价反向波动超过该百分比时，立即清仓并永久结束策略（不再冷却重开）" />
+                </div>
+                <div>
+                  <label class="text-[11px] text-slate-400 block mb-1">总权益最大回撤 % (0=关)</label>
+                  <input type="number" step="1" min="0" max="95" x-model.number="form.max_drawdown_pct" class="input-dark font-mono-num" />
                 </div>
               </div>
             </div>

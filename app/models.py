@@ -31,6 +31,8 @@ class Strategy(Base):
     profit_keep_ratio: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 0.0 - 0.95
     max_rolls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 0 = unlimited
     take_profit_equity: Mapped[float | None] = mapped_column(Float, nullable=True)
+    take_profit_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 0 = disabled; e.g. 50.0 = +50% ROI
+    on_take_profit: Mapped[str] = mapped_column(String(16), nullable=False, default="PAUSE")  # PAUSE | STOP
 
     # Order execution configuration
     order_type: Mapped[str] = mapped_column(String(20), nullable=False, default="MARKET")  # MARKET | LIMIT_OFFSET
@@ -43,8 +45,10 @@ class Strategy(Base):
     # Risk & Stop-loss configuration
     stop_loss_type: Mapped[str] = mapped_column(String(20), nullable=False, default="ROE_PCT")  # NONE | ROE_PCT | PRICE_PCT
     stop_loss_pct: Mapped[float] = mapped_column(Float, nullable=False, default=10.0)
+    stop_loss_ref: Mapped[str] = mapped_column(String(16), nullable=False, default="ANCHOR")  # ANCHOR | ENTRY
     trailing_stop_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 0 = disabled
     max_drawdown_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 0 = disabled
+    reversal_stop_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 0 = disabled; e.g. 20.0 = 20% trend reversal
     on_stop_loss: Mapped[str] = mapped_column(String(24), nullable=False, default="STOP")  # STOP | COOLDOWN_REOPEN
     cooldown_sec: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
 
@@ -56,6 +60,7 @@ class Strategy(Base):
     roll_anchor_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     position_size: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     peak_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    strategy_peak_price: Mapped[float | None] = mapped_column(Float, nullable=True)  # lifetime favorable extreme for reversal stop
     peak_equity: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     total_realized_pnl: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     total_fees: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)

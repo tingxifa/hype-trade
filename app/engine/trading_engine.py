@@ -506,6 +506,7 @@ class TradingEngine:
                             st.current_margin = st.initial_margin
                         if st.peak_equity <= 0:
                             st.peak_equity = st.current_margin + st.locked_profit
+                        st.strategy_peak_price = None
                     st.status = "OPENING"
                     st.active_order_cloid = None
                     self._log_event(
@@ -646,6 +647,36 @@ class TradingEngine:
         price = self._mids.get(st.symbol)
         if not price or price <= 0:
             return
+
+        # Track lifetime favorable extreme price for major trend reversal protection
+        if st.status in ("OPENING", "HOLDING", "COOLDOWN"):
+            if st.strategy_peak_price is None:
+                st.strategy_peak_price = price
+            elif st.side == "LONG" and price > st.strategy_peak_price:
+                st.strategy_peak_price = price
+            elif st.side == "SHORT" and price < st.strategy_peak_price:
+                st.strategy_peak_price = price
+
+            # Major trend reversal stop (e.g., -20% from strategy peak -> close & permanently STOP)
+            if st.reversal_stop_pct > 0 and st.strategy_peak_price:
+                reversal_move = -calc_favorable_price_change_pct(st.side, st.strategy_peak_price, price)
+                if reversal_move >= st.reversal_stop_pct:
+                    msg = (
+                        f"触发行情大反转结束策略：从极值 ${st.strategy_peak_price:.4f} 反向波动 "
+                        f"{reversal_move:.2f}% >= {st.reversal_stop_pct:.2f}% (现价 ${price:.4f})"
+                    )
+                    self._log_event(st.id, "WARN", "REVERSAL_STOP", msg)
+                    if st.active_order_cloid:
+                        await self._cancel_active_order(db, st)
+                    if st.position_size > 0:
+                        self._closing_reasons[st.id] = "REVERSAL_STOP"
+                        st.status = "CLOSING"
+                        await self._handle_closing(db, st, force_market=True)
+                    else:
+                        st.cooldown_until = None
+                        st.status = "STOPPED"
+                        await self._notify("STOP_LOSS", f"策略「{st.name}」触发行情大反转自动结束", msg)
+                    return
 
         if st.status == "COOLDOWN":
             now = utcnow()
@@ -928,7 +959,18 @@ class TradingEngine:
 
         gross_pnl = calc_unrealized_pnl(st.side, st.entry_price, price, st.position_size)
         unrealized_roe = (gross_pnl / st.current_margin * 100.0) if st.current_margin > 0 else 0.0
-        total_equity = st.current_margin + gross_pnl + st.locked_profit
+        anchor = st.roll_anchor_price or st.entry_price
+
+        # Accurate total strategy PnL & Equity (no double-counting in ADD_ON)
+        if st.roll_mode == "ADD_ON":
+            realized_base = st.total_realized_pnl if (st.total_realized_pnl != 0 or st.total_fees == 0) else -st.total_fees
+            total_pnl = realized_base + gross_pnl
+            total_equity = st.initial_margin + total_pnl
+        else:
+            total_equity = st.current_margin + gross_pnl + st.locked_profit
+            total_pnl = total_equity - st.initial_margin
+        total_roi_pct = (total_pnl / st.initial_margin * 100.0) if st.initial_margin > 0 else 0.0
+
         if total_equity > st.peak_equity:
             st.peak_equity = total_equity
 
@@ -947,13 +989,28 @@ class TradingEngine:
                 await self._handle_closing(db, st, force_market=True)
                 return
 
-        # 1. Target equity take-profit
+        # 1a. Cumulative Profit ROI % Take-Profit (e.g., +50% -> close & PAUSE or STOP)
+        if st.take_profit_pct > 0 and total_roi_pct >= st.take_profit_pct:
+            action_txt = "暂停" if st.on_take_profit == "PAUSE" else "结束"
+            self._log_event(
+                st.id,
+                "INFO",
+                "TAKE_PROFIT_PCT",
+                f"策略累计收益率 +{total_roi_pct:.2f}% (净盈利 ${total_pnl:+.2f}) 达到止盈目标 +{st.take_profit_pct:.2f}%，平仓落袋并自动{action_txt}",
+            )
+            self._closing_reasons[st.id] = "TAKE_PROFIT"
+            st.status = "CLOSING"
+            await self._handle_closing(db, st, force_market=True)
+            return
+
+        # 1b. Target equity take-profit
         if st.take_profit_equity and total_equity >= st.take_profit_equity:
+            action_txt = "暂停" if st.on_take_profit == "PAUSE" else "结束"
             self._log_event(
                 st.id,
                 "INFO",
                 "TAKE_PROFIT_TARGET",
-                f"策略总权益 ${total_equity:.2f} 达到止盈目标 ${st.take_profit_equity:.2f}，执行止盈平仓",
+                f"策略总权益 ${total_equity:.2f} 达到止盈目标 ${st.take_profit_equity:.2f}，执行止盈平仓并自动{action_txt}",
             )
             self._closing_reasons[st.id] = "TAKE_PROFIT"
             st.status = "CLOSING"
@@ -975,18 +1032,23 @@ class TradingEngine:
                 await self._handle_closing(db, st, force_market=True)
                 return
 
-        # 3. Single-round reverse stop-loss (ROE_PCT or PRICE_PCT)
+        # 3. Single-round reverse stop-loss (ROE_PCT or PRICE_PCT, ref = ANCHOR or ENTRY)
         if st.stop_loss_type != "NONE" and st.stop_loss_pct > 0:
             sl_hit = False
             sl_detail = ""
-            if st.stop_loss_type == "ROE_PCT" and unrealized_roe <= -st.stop_loss_pct:
-                sl_hit = True
-                sl_detail = f"收益率 {unrealized_roe:.2f}% <= -{st.stop_loss_pct:.2f}%"
-            elif st.stop_loss_type == "PRICE_PCT":
-                px_chg_from_entry = calc_favorable_price_change_pct(st.side, st.entry_price, price)
-                if px_chg_from_entry <= -st.stop_loss_pct:
+            sl_ref_px = anchor if st.stop_loss_ref == "ANCHOR" else st.entry_price
+            ref_label = "锚定价" if st.stop_loss_ref == "ANCHOR" else "开仓均价"
+            if st.stop_loss_type == "ROE_PCT":
+                sl_pnl = calc_unrealized_pnl(st.side, sl_ref_px, price, st.position_size)
+                sl_roe = (sl_pnl / st.current_margin * 100.0) if st.current_margin > 0 else 0.0
+                if sl_roe <= -st.stop_loss_pct:
                     sl_hit = True
-                    sl_detail = f"反向波动 {px_chg_from_entry:.2f}% <= -{st.stop_loss_pct:.2f}%"
+                    sl_detail = f"相对{ref_label} ${sl_ref_px:.4f} 收益率 {sl_roe:.2f}% <= -{st.stop_loss_pct:.2f}%"
+            elif st.stop_loss_type == "PRICE_PCT":
+                px_chg_from_ref = calc_favorable_price_change_pct(st.side, sl_ref_px, price)
+                if px_chg_from_ref <= -st.stop_loss_pct:
+                    sl_hit = True
+                    sl_detail = f"相对{ref_label} ${sl_ref_px:.4f} 反向波动 {px_chg_from_ref:.2f}% <= -{st.stop_loss_pct:.2f}%"
             if sl_hit:
                 self._log_event(st.id, "WARN", "STOP_LOSS", f"触发反向止损 ({sl_detail}) @ ${price:.4f}")
                 self._closing_reasons[st.id] = "STOP_LOSS"
@@ -1384,7 +1446,7 @@ class TradingEngine:
             st.current_margin = max(0.0, st.initial_margin + st.total_realized_pnl - st.locked_profit)
         else:
             st.current_margin = max(0.0, st.current_margin + net_after_close)
-        if reason in ("STOP_LOSS", "TRAILING_STOP", "MAX_DRAWDOWN", "LIQUIDATION"):
+        if reason in ("STOP_LOSS", "TRAILING_STOP", "MAX_DRAWDOWN", "REVERSAL_STOP", "LIQUIDATION"):
             st.current_roll_count += 1
         st.position_size = 0.0
         st.entry_price = None
@@ -1412,11 +1474,15 @@ class TradingEngine:
         )
         self._log_event(st.id, "WARN" if "STOP" in reason or reason == "LIQUIDATION" else "INFO", reason, msg)
 
-        if reason in ("STOP_LOSS", "TRAILING_STOP", "MAX_DRAWDOWN", "LIQUIDATION"):
+        if reason in ("STOP_LOSS", "TRAILING_STOP", "MAX_DRAWDOWN", "REVERSAL_STOP", "LIQUIDATION"):
             await self._notify("STOP_LOSS", f"策略「{st.name}」触发 {reason}", msg)
+        elif reason == "TAKE_PROFIT":
+            await self._notify("ROLL", f"策略「{st.name}」达成止盈目标", msg)
 
         max_rolls_reached = st.max_rolls > 0 and st.current_roll_count >= st.max_rolls
-        if (
+        if reason == "TAKE_PROFIT":
+            st.status = "PAUSED" if st.on_take_profit == "PAUSE" else "STOPPED"
+        elif (
             reason == "STOP_LOSS"
             and st.on_stop_loss == "COOLDOWN_REOPEN"
             and not max_rolls_reached
@@ -1491,29 +1557,32 @@ class TradingEngine:
             size=st.position_size,
             sz_decimals=sz_dec,
         )
+        sl_ref_px = anchor if st.stop_loss_ref == "ANCHOR" else st.entry_price
         sl_px = calc_stop_loss_price(
-            st.side, st.entry_price, st.leverage, st.stop_loss_type, st.stop_loss_pct, sz_dec
+            st.side, sl_ref_px, st.leverage, st.stop_loss_type, st.stop_loss_pct, sz_dec
         )
         trail_px = calc_trailing_stop_price(st.side, st.peak_price, st.trailing_stop_pct, sz_dec)
+        rev_px = calc_trailing_stop_price(st.side, st.strategy_peak_price, st.reversal_stop_pct, sz_dec)
         liq_px = calc_est_liquidation_price(st.side, st.entry_price, st.leverage)
 
-        # Visual progress bars:
-        # - When in floating profit (upnl >= 0): roll_progress_pct is 0..100% from entry toward next_roll_price
-        # - When in floating loss (upnl < 0): stop_loss_progress_pct is 0..100% from entry toward stop_loss_price (or liq)
+        # Visual progress bar centered on sl_ref_px (anchor when ANCHOR mode, entry when ENTRY mode):
+        # Right green = progress from center toward next_roll_price; Left red = progress from center toward sl_px.
         roll_progress = 0.0
         sl_progress = 0.0
+        bar_center = sl_ref_px
+        in_favorable_zone = (cur_px >= bar_center) if st.side == "LONG" else (cur_px <= bar_center)
 
-        if upnl >= 0:
-            if next_roll and next_roll != st.entry_price:
-                denom = (next_roll - st.entry_price) if st.side == "LONG" else (st.entry_price - next_roll)
-                numer = (cur_px - st.entry_price) if st.side == "LONG" else (st.entry_price - cur_px)
+        if in_favorable_zone:
+            if next_roll and next_roll != bar_center:
+                denom = (next_roll - bar_center) if st.side == "LONG" else (bar_center - next_roll)
+                numer = (cur_px - bar_center) if st.side == "LONG" else (bar_center - cur_px)
                 if denom > 0:
                     roll_progress = max(0.0, min(100.0, (numer / denom) * 100.0))
         else:
             ref_sl = sl_px if sl_px else liq_px
-            if ref_sl and ref_sl != st.entry_price:
-                denom = (st.entry_price - ref_sl) if st.side == "LONG" else (ref_sl - st.entry_price)
-                numer = (st.entry_price - cur_px) if st.side == "LONG" else (cur_px - st.entry_price)
+            if ref_sl and ref_sl != bar_center:
+                denom = (bar_center - ref_sl) if st.side == "LONG" else (ref_sl - bar_center)
+                numer = (bar_center - cur_px) if st.side == "LONG" else (cur_px - bar_center)
                 if denom > 0:
                     sl_progress = max(0.0, min(100.0, (numer / denom) * 100.0))
 
@@ -1529,6 +1598,7 @@ class TradingEngine:
             next_roll_price=next_roll,
             stop_loss_price=sl_px,
             trailing_stop_price=trail_px,
+            reversal_stop_price=rev_px,
             est_liq_price=round(liq_px, 4),
             roll_progress_pct=round(roll_progress, 1),
             stop_loss_progress_pct=round(sl_progress, 1),

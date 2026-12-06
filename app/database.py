@@ -51,9 +51,22 @@ def init_db(target_engine=None) -> None:
     # Lightweight SQLite schema migration for existing DBs
     if str(eng.url).startswith("sqlite"):
         with eng.begin() as conn:
-            cols = [row[1] for row in conn.execute(text("PRAGMA table_info(event_logs)")).fetchall()]
-            if cols and "trading_mode" not in cols:
+            ev_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(event_logs)")).fetchall()]
+            if ev_cols and "trading_mode" not in ev_cols:
                 conn.execute(text("ALTER TABLE event_logs ADD COLUMN trading_mode VARCHAR(16) NOT NULL DEFAULT 'PAPER'"))
+
+            st_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(strategies)")).fetchall()]
+            if st_cols:
+                migrations = [
+                    ("stop_loss_ref", "VARCHAR(16) NOT NULL DEFAULT 'ANCHOR'"),
+                    ("take_profit_pct", "FLOAT NOT NULL DEFAULT 0.0"),
+                    ("on_take_profit", "VARCHAR(16) NOT NULL DEFAULT 'PAUSE'"),
+                    ("reversal_stop_pct", "FLOAT NOT NULL DEFAULT 0.0"),
+                    ("strategy_peak_price", "FLOAT"),
+                ]
+                for col_name, col_def in migrations:
+                    if col_name not in st_cols:
+                        conn.execute(text(f"ALTER TABLE strategies ADD COLUMN {col_name} {col_def}"))
 
 
 def get_db() -> Generator[Session, None, None]:

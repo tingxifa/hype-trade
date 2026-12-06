@@ -300,3 +300,100 @@ async def test_trailing_stop_and_emergency_kill_switch(env):
         st2 = db.get(Strategy, sid2)
         assert st2.status == "STOPPED"
         assert st2.position_size == 0.0
+
+
+@pytest.mark.asyncio
+async def test_addon_anchor_stop_loss_locks_profits(env):
+    """ADD_ON with stop_loss_ref='ANCHOR' raises stop-loss with each roll and locks profit on pullback."""
+    sf, paper, engine = env
+    sid = _create_strategy(
+        sf,
+        initial_margin=1000.0,
+        current_margin=1000.0,
+        peak_equity=1000.0,
+        margin_mode="CROSS",
+        leverage=5,
+        roll_mode="ADD_ON",
+        trigger_type="PRICE_PCT",
+        trigger_pct=2.0,
+        stop_loss_type="PRICE_PCT",
+        stop_loss_pct=1.0,
+        stop_loss_ref="ANCHOR",
+    )
+    await engine.start_strategy(sid)
+
+    # 3 consecutive ADD_ON rolls: 20 -> 20.44 -> 20.90 -> 21.38
+    for px in (20.44, 20.90, 21.38):
+        paper.set_price_override("HYPE", px)
+        await engine.tick()
+
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.current_roll_count == 3
+        assert st.roll_anchor_price == pytest.approx(21.38, rel=1e-2)
+
+    # Pull back -1.1% from anchor 21.38 -> 21.14 (still way above entry ~20.15!)
+    paper.set_price_override("HYPE", 21.14)
+    await engine.tick()
+
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "STOPPED"
+        assert st.position_size == 0.0
+        # Profit is locked in (> $1,250) instead of giving it all back down to $900!
+        assert st.current_margin > 1250.0
+        assert st.total_realized_pnl > 250.0
+
+
+@pytest.mark.asyncio
+async def test_take_profit_pct_auto_pause_and_reversal_stop(env):
+    """Tests cumulative profit % auto-pause AND major trend reversal permanent stop."""
+    sf, paper, engine = env
+    # Case 1: +25% cumulative ROI -> close & PAUSE
+    sid1 = _create_strategy(
+        sf,
+        leverage=5,
+        trigger_type="PRICE_PCT",
+        trigger_pct=50.0,
+        take_profit_pct=25.0,
+        on_take_profit="PAUSE",
+        stop_loss_type="NONE",
+    )
+    await engine.start_strategy(sid1)
+    paper.set_price_override("HYPE", 21.10)  # +5.5% price -> ~+27.5% ROI
+    await engine.tick()
+
+    with sf() as db:
+        st1 = db.get(Strategy, sid1)
+        assert st1.status == "PAUSED"
+        assert st1.position_size == 0.0
+        assert st1.current_margin > 125.0
+
+    # Case 2: Major trend reversal (-20% from lifetime peak) permanently STOPs even with COOLDOWN_REOPEN
+    paper.set_price_override("HYPE", 20.0)
+    sid2 = _create_strategy(
+        sf,
+        leverage=2,
+        trigger_type="PRICE_PCT",
+        trigger_pct=100.0,
+        stop_loss_type="PRICE_PCT",
+        stop_loss_pct=5.0,
+        on_stop_loss="COOLDOWN_REOPEN",
+        cooldown_sec=60,
+        reversal_stop_pct=20.0,
+    )
+    await engine.start_strategy(sid2)
+    # Price pumps to 25.0 -> strategy_peak_price becomes 25.0
+    paper.set_price_override("HYPE", 25.0)
+    await engine.tick()
+    with sf() as db:
+        assert db.get(Strategy, sid2).strategy_peak_price == pytest.approx(25.0)
+
+    # Price reverses -20.5% from 25.0 -> 19.85 -> permanently STOPPED (not COOLDOWN!)
+    paper.set_price_override("HYPE", 19.85)
+    await engine.tick()
+    with sf() as db:
+        st2 = db.get(Strategy, sid2)
+        assert st2.status == "STOPPED"
+        assert st2.position_size == 0.0
+        assert st2.cooldown_until is None

@@ -12,7 +12,9 @@ TriggerType = Literal["PRICE_PCT", "NET_ROE_PCT"]
 OrderModeType = Literal["MARKET", "LIMIT_OFFSET"]
 TimeoutActionType = Literal["FALLBACK_MARKET", "CANCEL_RETRY", "WAIT"]
 StopLossType = Literal["NONE", "ROE_PCT", "PRICE_PCT"]
+StopLossRefType = Literal["ANCHOR", "ENTRY"]
 OnStopLossType = Literal["STOP", "COOLDOWN_REOPEN"]
+OnTakeProfitType = Literal["PAUSE", "STOP"]
 TradingModeType = Literal["PAPER", "TESTNET", "MAINNET"]
 
 
@@ -31,6 +33,8 @@ class StrategyBase(BaseModel):
     profit_keep_ratio: float = Field(0.0, ge=0.0, le=0.95)
     max_rolls: int = Field(0, ge=0, le=10000)
     take_profit_equity: float | None = Field(None, gt=0)
+    take_profit_pct: float = Field(0.0, ge=0.0, le=100000.0)
+    on_take_profit: OnTakeProfitType = "PAUSE"
 
     # Order execution config
     order_type: OrderModeType = "MARKET"
@@ -43,8 +47,10 @@ class StrategyBase(BaseModel):
     # Risk & stop-loss config
     stop_loss_type: StopLossType = "ROE_PCT"
     stop_loss_pct: float = Field(10.0, ge=0.0, le=500.0)
+    stop_loss_ref: StopLossRefType = "ANCHOR"
     trailing_stop_pct: float = Field(0.0, ge=0.0, le=100.0)
     max_drawdown_pct: float = Field(0.0, ge=0.0, le=99.0)
+    reversal_stop_pct: float = Field(0.0, ge=0.0, le=99.0)
     on_stop_loss: OnStopLossType = "STOP"
     cooldown_sec: int = Field(60, ge=5, le=86400)
 
@@ -69,6 +75,8 @@ class StrategyUpdate(BaseModel):
     profit_keep_ratio: float | None = Field(None, ge=0.0, le=0.95)
     max_rolls: int | None = Field(None, ge=0, le=10000)
     take_profit_equity: float | None = None
+    take_profit_pct: float | None = Field(None, ge=0.0, le=100000.0)
+    on_take_profit: OnTakeProfitType | None = None
 
     order_type: OrderModeType | None = None
     market_slippage_pct: float | None = Field(None, ge=0.05, le=10.0)
@@ -79,8 +87,10 @@ class StrategyUpdate(BaseModel):
 
     stop_loss_type: StopLossType | None = None
     stop_loss_pct: float | None = Field(None, ge=0.0, le=500.0)
+    stop_loss_ref: StopLossRefType | None = None
     trailing_stop_pct: float | None = Field(None, ge=0.0, le=100.0)
     max_drawdown_pct: float | None = Field(None, ge=0.0, le=99.0)
+    reversal_stop_pct: float | None = Field(None, ge=0.0, le=99.0)
     on_stop_loss: OnStopLossType | None = None
     cooldown_sec: int | None = Field(None, ge=5, le=86400)
 
@@ -97,6 +107,7 @@ class StrategyLiveMetrics(BaseModel):
     next_roll_price: float | None = None
     stop_loss_price: float | None = None
     trailing_stop_price: float | None = None
+    reversal_stop_price: float | None = None
     est_liq_price: float | None = None
     roll_progress_pct: float = 0.0
     stop_loss_progress_pct: float = 0.0
@@ -115,6 +126,7 @@ class StrategyOut(StrategyBase):
     roll_anchor_price: float | None
     position_size: float
     peak_price: float | None
+    strategy_peak_price: float | None
     peak_equity: float
     total_realized_pnl: float
     total_fees: float

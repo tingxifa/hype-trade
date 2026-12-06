@@ -76,7 +76,8 @@ class PaperExchangeClient(ExchangeClient):
 
     def __init__(self, initial_balance: float = 10000.0, fetch_live_prices: bool = True) -> None:
         self.initial_balance = initial_balance
-        self.wallet_balance = initial_balance  # Free cash (not locked in isolated positions)
+        self.wallet_balance = initial_balance  # Free cash (not locked in positions)
+        self.realized_pnl: float = 0.0  # Exact cumulative realized cash PnL (incl. all fees)
         self.fetch_live_prices = fetch_live_prices
         self._http: httpx.AsyncClient | None = None
         self._coins_meta: dict[str, CoinMeta] = {}
@@ -117,11 +118,13 @@ class PaperExchangeClient(ExchangeClient):
     def reset_account(self, new_balance: float) -> None:
         self.initial_balance = new_balance
         self.wallet_balance = new_balance
+        self.realized_pnl = 0.0
         self._positions.clear()
         self._orders.clear()
 
-    def restore_state(self, wallet_balance: float, positions: list[PositionInfo]) -> None:
+    def restore_state(self, wallet_balance: float, positions: list[PositionInfo], realized_pnl: float = 0.0) -> None:
         self.wallet_balance = wallet_balance
+        self.realized_pnl = realized_pnl
         self._positions.clear()
         for p in positions:
             if p.size > 0:
@@ -134,6 +137,9 @@ class PaperExchangeClient(ExchangeClient):
                     leverage=p.leverage,
                     margin_mode=p.margin_mode,
                 )
+
+    def export_positions_margin(self) -> dict[str, float]:
+        return {sym: round(pos.margin_used, 6) for sym, pos in self._positions.items() if pos.size > 0}
 
     def set_price_override(self, symbol: str, price: float) -> None:
         sym = symbol.upper()
@@ -283,7 +289,9 @@ class PaperExchangeClient(ExchangeClient):
             pnl = calc_unrealized_pnl(pos.side, pos.entry_price, fill_price, close_sz)
             ratio = close_sz / pos.size
             released_margin = pos.margin_used * ratio
-            self.wallet_balance += max(0.0, released_margin + pnl - fee)
+            settlement = max(0.0, released_margin + pnl - fee)
+            self.wallet_balance += settlement
+            self.realized_pnl += settlement - released_margin
             remaining = round_size_hl(pos.size - close_sz, meta.sz_decimals)
             if remaining <= 0 or close_sz >= pos.size - 1e-12:
                 self._positions.pop(sym, None)
@@ -302,6 +310,7 @@ class PaperExchangeClient(ExchangeClient):
                     f"模拟盘可用余额不足: 需要 ${req_margin + fee:.2f}, 可用 ${self.wallet_balance:.2f}",
                 )
             self.wallet_balance -= req_margin + fee
+            self.realized_pnl -= fee
             self._positions[sym] = _PaperPosition(
                 symbol=sym,
                 side=order_side,
@@ -314,26 +323,23 @@ class PaperExchangeClient(ExchangeClient):
             return True, fee, None
 
         if pos.side == order_side:
-            # Pyramiding / ADD_ON
+            # Pyramiding / ADD_ON: unrealized profit covers incremental margin first so wallet isn't drained
             req_margin = notional / leverage
             cur_upnl = calc_unrealized_pnl(pos.side, pos.entry_price, fill_price, pos.size)
-            # In CROSS mode unrealized profit can directly cover margin; in ISOLATED check wallet or unrealized
-            usable_funds = self.wallet_balance + (max(0.0, cur_upnl) if pos.margin_mode == "CROSS" else max(0.0, cur_upnl))
+            usable_funds = self.wallet_balance + max(0.0, cur_upnl)
             if usable_funds + 1e-6 < req_margin + fee:
                 return (
                     False,
                     0.0,
                     f"加仓保证金不足: 需要 ${req_margin + fee:.2f}, 可用 ${usable_funds:.2f}",
                 )
-            # Deduct from wallet if positive, or account against unrealized profit (reflected at close)
-            if self.wallet_balance >= req_margin + fee:
-                self.wallet_balance -= req_margin + fee
-                pos.margin_used += req_margin
-            else:
-                # Fully funded by unrealized profit (virtual lock)
-                used_from_wallet = max(0.0, min(self.wallet_balance, fee))
-                self.wallet_balance -= used_from_wallet
-                # Real equity remains consistent because unrealized PnL is realized on close
+            # Only lock extra cash from wallet if req_margin exceeds current unrealized profit
+            extra_cash_margin = max(0.0, req_margin - max(0.0, cur_upnl))
+            cash_needed = extra_cash_margin + fee
+            actual_cash_margin = min(extra_cash_margin, max(0.0, self.wallet_balance - fee))
+            self.wallet_balance = max(0.0, self.wallet_balance - (actual_cash_margin + fee))
+            pos.margin_used += actual_cash_margin
+            self.realized_pnl -= fee
             total_sz = pos.size + sz
             pos.entry_price = (pos.entry_price * pos.size + fill_price * sz) / total_sz
             pos.size = total_sz
@@ -344,7 +350,9 @@ class PaperExchangeClient(ExchangeClient):
         pnl = calc_unrealized_pnl(pos.side, pos.entry_price, fill_price, close_sz)
         ratio = close_sz / pos.size
         released_margin = pos.margin_used * ratio
-        self.wallet_balance += max(0.0, released_margin + pnl - fee)
+        settlement = max(0.0, released_margin + pnl - fee)
+        self.wallet_balance += settlement
+        self.realized_pnl += settlement - released_margin
         if close_sz >= pos.size - 1e-12:
             self._positions.pop(sym, None)
         else:

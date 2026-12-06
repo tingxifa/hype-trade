@@ -161,6 +161,7 @@
             <div class="text-2xl font-bold font-mono-num mt-1" x-text="'$' + fmtNum(summary.account_equity, 2)"></div>
             <div class="text-xs text-slate-400 mt-1 font-mono-num">
               已用保证金 <span class="text-slate-200" x-text="'$' + fmtNum(summary.total_margin_used, 2)"></span>
+              <span x-show="summary.paper_initial_balance" class="text-slate-500" x-text="' · 初始 $' + fmtNum(summary.paper_initial_balance, 0)"></span>
             </div>
           </div>
           <div class="card p-4">

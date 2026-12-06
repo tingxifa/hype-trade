@@ -397,3 +397,48 @@ async def test_take_profit_pct_auto_pause_and_reversal_stop(env):
         assert st2.status == "STOPPED"
         assert st2.position_size == 0.0
         assert st2.cooldown_until is None
+
+
+@pytest.mark.asyncio
+async def test_paper_equity_conservation_across_addon_and_restart(env):
+    """Verify Paper equity == initial + realized + unrealized across ADD_ON rolls, restart, and close."""
+    sf, paper, engine = env
+    sid = _create_strategy(
+        sf,
+        initial_margin=1000.0,
+        current_margin=1000.0,
+        peak_equity=1000.0,
+        margin_mode="ISOLATED",
+        leverage=5,
+        roll_mode="ADD_ON",
+        trigger_type="PRICE_PCT",
+        trigger_pct=2.0,
+        stop_loss_type="PRICE_PCT",
+        stop_loss_pct=1.0,
+        stop_loss_ref="ANCHOR",
+    )
+    await engine.start_strategy(sid)
+
+    for px in (20.44, 20.90, 21.38):
+        paper.set_price_override("HYPE", px)
+        await engine.tick()
+        summary = await engine.get_dashboard_summary()
+        expected_eq = 10000.0 + summary["total_realized_pnl"] + summary["unrealized_pnl"]
+        assert summary["account_equity"] == pytest.approx(expected_eq, abs=0.05)
+
+    # Simulate full server restart with a brand new PaperExchangeClient + reconcile
+    paper2 = PaperExchangeClient(initial_balance=10000.0, fetch_live_prices=False)
+    paper2.set_price_override("HYPE", 21.38)
+    engine2 = TradingEngine(session_factory=sf, exchange_client=paper2, fetch_live_prices=False)
+    await engine2._reconcile_on_startup()
+    summary_after_restart = await engine2.get_dashboard_summary()
+    expected_after_restart = 10000.0 + summary_after_restart["total_realized_pnl"] + summary_after_restart["unrealized_pnl"]
+    assert summary_after_restart["account_equity"] == pytest.approx(expected_after_restart, abs=0.05)
+
+    # Now close via stop-loss pullback and verify zero phantom money!
+    paper2.set_price_override("HYPE", 21.14)
+    await engine2.tick()
+    final_summary = await engine2.get_dashboard_summary()
+    assert final_summary["unrealized_pnl"] == pytest.approx(0.0, abs=0.01)
+    assert final_summary["total_margin_used"] == pytest.approx(0.0, abs=0.01)
+    assert final_summary["account_equity"] == pytest.approx(10000.0 + final_summary["total_realized_pnl"], abs=0.05)

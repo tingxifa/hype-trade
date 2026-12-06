@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 import uuid
@@ -229,6 +230,8 @@ class TradingEngine:
                     st.active_order_cloid = None
                 self._set_setting(db, "paper_initial_balance", str(balance))
                 self._set_setting(db, "paper_wallet_balance", str(balance))
+                self._set_setting(db, "paper_realized_pnl", "0.0")
+                self._set_setting(db, "paper_positions_margin", "{}")
                 db.commit()
             self.client.reset_account(balance)
             self._log_event(None, "INFO", "PAPER_RESET", f"模拟盘资金已重置为 ${balance:.2f} USDC")
@@ -252,6 +255,8 @@ class TradingEngine:
                 self._set_setting(db, "trading_mode", self.trading_mode)
                 self._set_setting(db, "paper_initial_balance", str(init_bal))
                 self._set_setting(db, "paper_wallet_balance", str(init_bal))
+                self._set_setting(db, "paper_realized_pnl", "0.0")
+                self._set_setting(db, "paper_positions_margin", "{}")
                 db.commit()
 
         await self.client.connect()
@@ -288,24 +293,75 @@ class TradingEngine:
             ).all()
 
             if isinstance(self.client, PaperExchangeClient):
-                saved_wallet = float(
-                    self._get_setting(db, "paper_wallet_balance", str(env_settings.paper_initial_balance))
+                init_bal = float(
+                    self._get_setting(db, "paper_initial_balance", str(self.client.initial_balance))
                 )
-                positions = [
-                    PositionInfo(
-                        symbol=st.symbol,
-                        side=st.side,
-                        size=st.position_size,
-                        entry_price=st.entry_price or 0.0,
-                        margin_used=st.current_margin,
-                        unrealized_pnl=0.0,
-                        leverage=st.leverage,
-                        margin_mode=st.margin_mode,
-                    )
-                    for st in holding
-                    if st.entry_price
-                ]
-                self.client.restore_state(saved_wallet, positions)
+                self.client.initial_balance = init_bal
+                saved_margins_raw = self._get_setting(db, "paper_positions_margin", "")
+                saved_realized_raw = self._get_setting(db, "paper_realized_pnl", "")
+
+                if saved_margins_raw and saved_realized_raw != "":
+                    # Exact conserved paper ledger already initialized
+                    saved_wallet = float(self._get_setting(db, "paper_wallet_balance", str(init_bal)))
+                    saved_realized = float(saved_realized_raw)
+                    try:
+                        margins_map = json.loads(saved_margins_raw)
+                    except Exception:
+                        margins_map = {}
+                    positions = [
+                        PositionInfo(
+                            symbol=st.symbol,
+                            side=st.side,
+                            size=st.position_size,
+                            entry_price=st.entry_price or 0.0,
+                            margin_used=float(margins_map.get(st.symbol, st.initial_margin)),
+                            unrealized_pnl=0.0,
+                            leverage=st.leverage,
+                            margin_mode=st.margin_mode,
+                        )
+                        for st in holding
+                        if st.entry_price
+                    ]
+                    self.client.restore_state(saved_wallet, positions, realized_pnl=saved_realized)
+                else:
+                    # One-time self-healing migration for pre-fix DBs to eliminate phantom ADD_ON margin
+                    all_paper_strats = db.scalars(
+                        select(Strategy).where(Strategy.trading_mode == "PAPER")
+                    ).all()
+                    realized_sum = 0.0
+                    for s in all_paper_strats:
+                        if s.total_realized_pnl == 0 and s.total_fees > 0:
+                            realized_sum -= s.total_fees
+                        else:
+                            realized_sum += s.total_realized_pnl
+
+                    positions = []
+                    locked_cash_total = 0.0
+                    for st in holding:
+                        if not st.entry_price:
+                            continue
+                        if st.roll_mode == "ADD_ON":
+                            st_real = st.total_realized_pnl if (st.total_realized_pnl != 0 or st.total_fees == 0) else -st.total_fees
+                            real_margin = max(0.0, st.initial_margin + st_real - st.locked_profit)
+                        else:
+                            real_margin = max(0.0, st.current_margin)
+                        locked_cash_total += real_margin
+                        positions.append(
+                            PositionInfo(
+                                symbol=st.symbol,
+                                side=st.side,
+                                size=st.position_size,
+                                entry_price=st.entry_price,
+                                margin_used=real_margin,
+                                unrealized_pnl=0.0,
+                                leverage=st.leverage,
+                                margin_mode=st.margin_mode,
+                            )
+                        )
+                    reconciled_wallet = max(0.0, init_bal + realized_sum - locked_cash_total)
+                    self.client.restore_state(reconciled_wallet, positions, realized_pnl=realized_sum)
+                    self._persist_paper_balance(db)
+                    db.commit()
             else:
                 # Reconcile live positions
                 try:
@@ -331,6 +387,8 @@ class TradingEngine:
     def _persist_paper_balance(self, db: Session) -> None:
         if isinstance(self.client, PaperExchangeClient):
             self._set_setting(db, "paper_wallet_balance", str(round(self.client.wallet_balance, 6)))
+            self._set_setting(db, "paper_realized_pnl", str(round(self.client.realized_pnl, 6)))
+            self._set_setting(db, "paper_positions_margin", json.dumps(self.client.export_positions_margin()))
 
     # ------------------------------------------------------------------
     # Logging & Notifications
@@ -554,6 +612,7 @@ class TradingEngine:
                 st.status = "CLOSING"
                 db.commit()
                 await self._handle_closing(db, st, force_market=True)
+                self._persist_paper_balance(db)
                 db.commit()
                 db.refresh(st)
                 return st
@@ -572,6 +631,7 @@ class TradingEngine:
                     raise ValueError(f"无法获取 {st.symbol} 当前行情")
                 self._log_event(st.id, "INFO", "MANUAL_ROLL", f"用户手动触发滚仓 @ ${price:.4f}")
                 await self._initiate_roll(db, st, price)
+                self._persist_paper_balance(db)
                 db.commit()
                 db.refresh(st)
                 return st
@@ -598,6 +658,7 @@ class TradingEngine:
                         closed += 1
                     else:
                         st.status = "STOPPED"
+                self._persist_paper_balance(db)
                 db.commit()
         self._log_event(None, "WARN", "EMERGENCY_STOP", f"触发一键急停：平仓 {closed} 个策略，撤单 {canceled} 笔")
         await self._notify("STOP_LOSS", "一键紧急全平已触发", f"环境: {self.trading_mode}\n已平仓策略: {closed}\n已撤挂单: {canceled}")
@@ -1619,9 +1680,12 @@ class TradingEngine:
             active_cnt = sum(1 for s in strats if s.status in ACTIVE_STATUSES)
             holding_cnt = sum(1 for s in strats if s.status == "HOLDING")
 
+        if isinstance(self.client, PaperExchangeClient):
+            total_realized = self.client.realized_pnl
         feed_status = self.client.get_feed_status() if hasattr(self.client, "get_feed_status") else {}
         return {
             "trading_mode": self.trading_mode,
+            "paper_initial_balance": round(self.client.initial_balance, 2) if isinstance(self.client, PaperExchangeClient) else None,
             "account_equity": round(acct.equity, 2),
             "available_balance": round(acct.available_balance, 2),
             "total_margin_used": round(acct.total_margin_used, 2),

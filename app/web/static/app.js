@@ -451,6 +451,17 @@ function hypeApp() {
       }
     },
 
+    applyCoinReentryPreset(sym) {
+      if (this.strategyModal.editingId) return;
+      const upper = (sym || "").toUpperCase();
+      const isMajor = upper === "BTC" || upper === "ETH";
+      this.form.reentry_mode = "HYBRID";
+      this.form.reentry_rebound_pct = isMajor ? 0.4 : 0.6;
+      this.form.reentry_candle_interval = "5m";
+      this.form.reentry_confirm_candles = 2;
+      this.form.reentry_require_ema = true;
+    },
+
     selectFormCoin(coin) {
       this.form.symbol = coin.symbol;
       this.formCoinSearch = coin.symbol;
@@ -458,6 +469,7 @@ function hypeApp() {
       if (this.form.leverage > coin.max_leverage) {
         this.form.leverage = coin.max_leverage;
       }
+      this.applyCoinReentryPreset(coin.symbol);
       this.syncAutoStrategyName();
       this.onFormChange();
     },
@@ -468,6 +480,7 @@ function hypeApp() {
       else {
         this.form.symbol = sym;
         this.formCoinSearch = sym;
+        this.applyCoinReentryPreset(sym);
         this.syncAutoStrategyName();
         this.onFormChange();
       }
@@ -646,8 +659,8 @@ function hypeApp() {
         trend_recovery_reset_margin: false,
         on_stop_loss: "COOLDOWN_REOPEN",
         cooldown_sec: 60,
-        reentry_mode: "REBOUND",
-        reentry_rebound_pct: 0.8,
+        reentry_mode: "HYBRID",
+        reentry_rebound_pct: 0.6,
         reentry_candle_interval: "5m",
         reentry_confirm_candles: 2,
         reentry_require_ema: true,

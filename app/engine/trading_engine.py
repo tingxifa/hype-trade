@@ -1523,15 +1523,22 @@ class TradingEngine:
         )
         if open_cycle:
             open_cycle.exit_price = fill_px
-            open_cycle.gross_pnl = round(gross_pnl, 4)
             open_cycle.fee = round(open_cycle.fee + close_fee, 4)
-            open_cycle.net_pnl = round(gross_pnl - open_cycle.fee, 4)
+            if st.roll_mode == "ADD_ON" and open_cycle.margin_used > 0:
+                # For ADD_ON, previous rows already counted incremental paper gains into margin_used.
+                # Record this closing round's exact equity delta so `margin_used + net_pnl == next round margin`!
+                round_net = st.current_margin - open_cycle.margin_used
+                open_cycle.net_pnl = round(round_net, 4)
+                open_cycle.gross_pnl = round(round_net + close_fee, 4)
+            else:
+                open_cycle.gross_pnl = round(gross_pnl, 4)
+                open_cycle.net_pnl = round(gross_pnl - open_cycle.fee, 4)
             open_cycle.close_reason = reason
             open_cycle.closed_at = utcnow()
 
         msg = (
             f"平仓成交 [{reason}] {st.symbol} @ ${fill_px:.4f} | "
-            f"本轮毛利 ${gross_pnl:+.2f} | 手续费 ${close_fee:.4f} | 剩余本金 ${st.current_margin:.2f} | 锁定利润 ${st.locked_profit:.2f}"
+            f"整仓毛利 ${gross_pnl:+.2f} | 手续费 ${close_fee:.4f} | 结余真实本金 ${st.current_margin:.2f} | 锁定利润 ${st.locked_profit:.2f}"
         )
         self._log_event(st.id, "WARN" if "STOP" in reason or reason == "LIQUIDATION" else "INFO", reason, msg)
 

@@ -343,6 +343,12 @@ async def test_addon_anchor_stop_loss_locks_profits(env):
         # Profit is locked in (> $1,250) instead of giving it all back down to $900!
         assert st.current_margin > 1250.0
         assert st.total_realized_pnl > 250.0
+        # Verify closing RollCycle obeys chain conservation: margin_used + net_pnl == remaining current_margin
+        last_cycle = db.scalars(
+            select(RollCycle).where(RollCycle.strategy_id == sid).order_by(RollCycle.id.desc())
+        ).first()
+        assert last_cycle is not None
+        assert last_cycle.margin_used + last_cycle.net_pnl == pytest.approx(st.current_margin, abs=0.05)
 
 
 @pytest.mark.asyncio

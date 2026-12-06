@@ -7,6 +7,8 @@ function hypeApp() {
       default_password_warning: false,
     },
     viewMode: "",
+    envSwitching: false,
+    mainnetConfirmOpen: false,
     loginModalOpen: false,
     loginForm: {
       username: "admin",
@@ -230,19 +232,21 @@ function hypeApp() {
       this.connectWS();
     },
 
-    async reloadAllEnvironmentData() {
+    async reloadAllEnvironmentData(includeCoins = true) {
       const tasks = [
-        this.loadCoins(),
         this.loadSummary(),
         this.loadStrategies(),
         this.loadCycles(),
         this.loadOrders(),
         this.loadLogs(),
       ];
+      if (includeCoins || this.coins.length === 0) {
+        tasks.unshift(this.loadCoins());
+      }
       if (this.auth.authenticated) {
         tasks.push(this.loadSettings());
       }
-      await Promise.all(tasks);
+      await Promise.allSettled(tasks);
       await this.loadEquityCurve();
     },
 
@@ -345,40 +349,57 @@ function hypeApp() {
 
     // ---------------- Top-Bar Environment Switching ----------------
     async switchEnvironment(targetMode) {
+      if (this.envSwitching) return;
       // Guest: read-only local view switch (never mutates server engine mode)
       if (!this.auth.authenticated) {
         const cur = this.viewMode || this.summary.trading_mode;
         if (targetMode === cur) return;
+        this.envSwitching = true;
         this.viewMode = targetMode;
+        this.summary.trading_mode = targetMode;
         if (this.equityChart) {
           this.equityChart.destroy();
           this.equityChart = null;
         }
-        await this.reloadAllEnvironmentData();
-        this.showToast(`已切换至 ${this.modeLabel(targetMode)}（只读浏览，不影响后台运行盘）`);
+        try {
+          await this.reloadAllEnvironmentData(false);
+          this.showToast(`已切换至 ${this.modeLabel(targetMode)}（只读浏览，不影响后台运行盘）`);
+        } finally {
+          this.envSwitching = false;
+        }
         return;
       }
 
       if (targetMode === this.summary.active_engine_mode && targetMode === this.summary.trading_mode) return;
       if (targetMode === "MAINNET") {
-        if (!confirm("⚠️ 警告：即将切换到 Hyperliquid 生产主网实盘 (MAINNET)！所有操作将涉及真实 USDC 资金，确认切换吗？")) {
-          return;
-        }
+        this.mainnetConfirmOpen = true;
+        return;
       }
+      await this.executeEnvironmentSwitch(targetMode);
+    },
+
+    async executeEnvironmentSwitch(targetMode) {
+      if (this.envSwitching) return;
+      this.envSwitching = true;
+      const prevView = this.viewMode;
+      this.viewMode = targetMode;
+      this.showToast(`正在切换至 ${this.modeLabel(targetMode)}...`);
       try {
         await this.api("/api/settings", {
           method: "PATCH",
           body: JSON.stringify({ trading_mode: targetMode }),
         });
-        this.viewMode = targetMode;
         this.showToast(`已切换至 ${this.modeLabel(targetMode)}，数据已按环境同步`);
         if (this.equityChart) {
           this.equityChart.destroy();
           this.equityChart = null;
         }
-        await this.reloadAllEnvironmentData();
+        await this.reloadAllEnvironmentData(true);
       } catch (e) {
+        this.viewMode = prevView;
         this.showToast(e.message, "error");
+      } finally {
+        this.envSwitching = false;
       }
     },
 

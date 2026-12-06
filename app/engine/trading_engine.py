@@ -557,6 +557,7 @@ class TradingEngine:
                     raise ValueError(f"{st.symbol} 最大允许杠杆为 {meta.max_leverage}x，当前设置了 {st.leverage}x")
 
                 st.last_error = None
+                st.stop_reason = None
                 st.cooldown_until = None
                 st.reentry_extreme_price = None
                 self._reentry_candle_eval.pop(st.id, None)
@@ -599,6 +600,7 @@ class TradingEngine:
                 if st.active_order_cloid:
                     await self._cancel_active_order(db, st)
                 st.status = "PAUSED"
+                st.stop_reason = "手动暂停策略"
                 db.commit()
                 db.refresh(st)
                 self._log_event(st.id, "INFO", "STRATEGY_PAUSE", f"策略「{st.name}」已暂停")
@@ -614,6 +616,7 @@ class TradingEngine:
                     await self._cancel_active_order(db, st)
                 if st.position_size <= 0:
                     st.status = "STOPPED"
+                    st.stop_reason = "手动停止（空仓）"
                     db.commit()
                     db.refresh(st)
                     return st
@@ -658,6 +661,7 @@ class TradingEngine:
                     raise ValueError(f"剩余本金 ${st.current_margin:.2f} × {st.leverage}x 低于最低下单额 $10")
                 st.cooldown_until = None
                 st.reentry_extreme_price = None
+                st.stop_reason = None
                 self._reentry_candle_eval.pop(st.id, None)
                 st.status = "OPENING"
                 self._log_event(st.id, "INFO", "MANUAL_REOPEN", f"管理员跳过企稳等待，手动触发重开（本金 ${st.current_margin:.2f}）")
@@ -688,6 +692,7 @@ class TradingEngine:
                         closed += 1
                     else:
                         st.status = "STOPPED"
+                        st.stop_reason = "触发一键急停停止"
                 self._persist_paper_balance(db)
                 db.commit()
         self._log_event(None, "WARN", "EMERGENCY_STOP", f"触发一键急停：平仓 {closed} 个策略，撤单 {canceled} 笔")
@@ -766,6 +771,7 @@ class TradingEngine:
                     else:
                         st.cooldown_until = None
                         st.status = "STOPPED"
+                        st.stop_reason = f"行情大反转 {reversal_move:.2f}%（极值 ${st.strategy_peak_price:.4f} → 现价 ${price:.4f}）自动结束"
                         await self._notify("STOP_LOSS", f"策略「{st.name}」触发行情大反转自动结束", msg)
                     return
 
@@ -859,6 +865,7 @@ class TradingEngine:
         if st.current_margin * st.leverage < 10.0:
             st.status = "STOPPED"
             st.cooldown_until = None
+            st.stop_reason = f"剩余本金 ${st.current_margin:.2f} × {st.leverage}x 低于最低下单额($10)自动停止"
             self._log_event(st.id, "WARN", "REENTRY_ABORT", "企稳信号已出现但剩余本金不足最低下单额($10)，策略停止")
             return
 
@@ -1671,8 +1678,11 @@ class TradingEngine:
 
         if reason == "TAKE_PROFIT":
             st.status = "PAUSED" if st.on_take_profit == "PAUSE" else "STOPPED"
+            action_lbl = "自动暂停" if st.on_take_profit == "PAUSE" else "自动结束"
+            st.stop_reason = f"达成止盈目标（剩余本金 ${st.current_margin:.2f}）{action_lbl}"
         elif loss_breaker_hit:
             st.status = "STOPPED"
+            st.stop_reason = f"连续亏损止损 {st.consecutive_losses}/{st.max_consecutive_losses} 次触发熔断保护"
             cb_msg = f"触发连续止损熔断：已连续亏损止损 {st.consecutive_losses}/{st.max_consecutive_losses} 次，策略自动停止保护本金 (${st.current_margin:.2f})"
             self._log_event(st.id, "ERROR", "LOSS_CIRCUIT_BREAKER", cb_msg)
             await self._notify("STOP_LOSS", f"策略「{st.name}」触发连亏熔断停止", cb_msg)
@@ -1683,6 +1693,7 @@ class TradingEngine:
             and st.current_margin * st.leverage >= 10.0
         ):
             st.status = "COOLDOWN"
+            st.stop_reason = None
             st.last_stop_price = fill_px
             st.reentry_extreme_price = fill_px
             st.cooldown_until = utcnow() + timedelta(seconds=max(0, st.cooldown_sec))
@@ -1702,6 +1713,24 @@ class TradingEngine:
             )
         else:
             st.status = "STOPPED"
+            reason_map = {
+                "STOP_LOSS": (
+                    f"已达最大滚仓次数 {st.max_rolls} 次后止损停止"
+                    if max_rolls_reached
+                    else (
+                        f"剩余本金 ${st.current_margin:.2f} 不足最低下单额($10)自动停止"
+                        if (st.on_stop_loss == "COOLDOWN_REOPEN" and st.current_margin * st.leverage < 10.0)
+                        else f"触发反向止损自动停止（平仓价 ${fill_px:.4f}）"
+                    )
+                ),
+                "TRAILING_STOP": f"触发移动止损自动停止（平仓价 ${fill_px:.4f}）",
+                "MAX_DRAWDOWN": f"触发总权益最大回撤 {st.max_drawdown_pct}% 自动停止",
+                "REVERSAL_STOP": f"触发行情大反转 {st.reversal_stop_pct}% 自动结束（平仓价 ${fill_px:.4f}）",
+                "LIQUIDATION": f"触发模拟盘逐仓强平自动停止（${fill_px:.4f}）",
+                "MANUAL_CLOSE": "手动平仓停止",
+                "EMERGENCY_STOP": "一键急停全平停止",
+            }
+            st.stop_reason = reason_map.get(reason, f"平仓停止 ({reason})")
 
     # ------------------------------------------------------------------
     # Live Metrics & Dashboard Aggregation
@@ -1943,6 +1972,7 @@ class TradingEngine:
                     "total_realized_pnl": round(s.total_realized_pnl, 2),
                     "total_fees": round(s.total_fees, 4),
                     "active_order_cloid": s.active_order_cloid,
+                    "stop_reason": s.stop_reason,
                     "last_error": s.last_error,
                 }
                 for s in strats

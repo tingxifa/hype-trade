@@ -600,6 +600,9 @@
                     </td>
                     <td class="py-3 px-2">
                       <span class="badge" :class="statusBadgeClass(st.status)" x-text="statusLabel(st.status)"></span>
+                      <div x-show="st.stop_reason && !st.last_error" class="mt-1 max-w-[260px]">
+                        <div class="text-[11px] text-amber-300/90 leading-snug break-words" x-text="st.stop_reason"></div>
+                      </div>
                       <div x-show="st.last_error" class="mt-1.5 max-w-[280px]">
                         <div class="text-[11px] text-rose-300 leading-snug break-words line-clamp-2" x-text="st.last_error"></div>
                         <button @click="openDetailModal(st)" class="text-[11px] text-amber-300 hover:underline mt-0.5">查看完整报错 →</button>
@@ -1314,6 +1317,15 @@
           <button @click="detailModal.open = false" class="text-slate-400 hover:text-white text-xl leading-none">&times;</button>
         </div>
         <div class="p-5 overflow-y-auto custom-scroll space-y-4">
+          <!-- Stop / Pause Reason Banner -->
+          <div x-show="detailModal.strategy?.stop_reason && !detailModal.strategy?.last_error"
+               class="p-3 rounded-xl bg-amber-950/45 border border-amber-500/35 flex items-center justify-between gap-3">
+            <div class="text-xs text-amber-200">
+              <span class="font-bold text-amber-300 mr-1.5">停止/暂停原因：</span>
+              <span x-text="detailModal.strategy?.stop_reason"></span>
+            </div>
+          </div>
+
           <!-- Full Error Banner if strategy has last_error -->
           <div x-show="detailModal.strategy?.last_error" class="p-3.5 rounded-xl bg-rose-950/60 border border-rose-500/45 space-y-1.5">
             <div class="flex items-center justify-between">

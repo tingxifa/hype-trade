@@ -502,6 +502,7 @@ async def test_smart_reentry_rebound_anti_falling_knife_and_circuit_breaker(env)
         st = db.get(Strategy, sid)
         assert st.consecutive_losses == 2
         assert st.status == "STOPPED"
+        assert st.stop_reason and "熔断" in st.stop_reason
 
 
 @pytest.mark.asyncio

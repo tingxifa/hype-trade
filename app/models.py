@@ -77,6 +77,7 @@ class Strategy(Base):
     total_fees: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     active_order_cloid: Mapped[str | None] = mapped_column(String(64), nullable=True)
     cooldown_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    stop_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

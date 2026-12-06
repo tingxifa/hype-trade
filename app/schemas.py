@@ -153,6 +153,7 @@ class StrategyOut(StrategyBase):
     total_fees: float
     active_order_cloid: str | None
     cooldown_until: datetime | None
+    stop_reason: str | None = None
     last_error: str | None
     created_at: datetime
     updated_at: datetime

@@ -72,6 +72,7 @@ def init_db(target_engine=None) -> None:
                     ("consecutive_losses", "INTEGER NOT NULL DEFAULT 0"),
                     ("last_stop_price", "FLOAT"),
                     ("reentry_extreme_price", "FLOAT"),
+                    ("stop_reason", "TEXT"),
                 ]
                 for col_name, col_def in migrations:
                     if col_name not in st_cols:

@@ -106,6 +106,7 @@ function hypeApp() {
       open: false,
       strategy: null,
       cycles: [],
+      logs: [],
     },
 
     toast: {
@@ -763,10 +764,25 @@ function hypeApp() {
     async openDetailModal(st) {
       this.detailModal.strategy = st;
       this.detailModal.open = true;
+      this.detailModal.cycles = [];
+      this.detailModal.logs = [];
       try {
-        this.detailModal.cycles = await this.api(`/api/strategies/${st.id}/cycles`);
+        const [cycles, logs] = await Promise.all([
+          this.api(`/api/strategies/${st.id}/cycles`),
+          this.api(`/api/logs?strategy_id=${st.id}&limit=30`),
+        ]);
+        this.detailModal.cycles = cycles;
+        this.detailModal.logs = logs;
+      } catch (e) {}
+    },
+
+    async copyText(text) {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        this.showToast("已复制到剪贴板");
       } catch (e) {
-        this.detailModal.cycles = [];
+        this.showToast("复制失败，请手动选中复制", "warn");
       }
     },
 

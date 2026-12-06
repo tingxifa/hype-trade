@@ -624,7 +624,10 @@
                     </td>
                     <td class="py-3 px-2">
                       <span class="badge" :class="statusBadgeClass(st.status)" x-text="statusLabel(st.status)"></span>
-                      <div x-show="st.last_error" class="text-[11px] text-rose-400 mt-1 max-w-[160px] truncate" :title="st.last_error" x-text="st.last_error"></div>
+                      <div x-show="st.last_error" class="mt-1.5 max-w-[280px]">
+                        <div class="text-[11px] text-rose-300 leading-snug break-words line-clamp-2" x-text="st.last_error"></div>
+                        <button @click="openDetailModal(st)" class="text-[11px] text-amber-300 hover:underline mt-0.5">查看完整报错 →</button>
+                      </div>
                     </td>
                     <td class="py-3 px-2 text-right">
                       <div class="inline-flex flex-wrap justify-end gap-1">
@@ -1335,6 +1338,15 @@
           <button @click="detailModal.open = false" class="text-slate-400 hover:text-white text-xl leading-none">&times;</button>
         </div>
         <div class="p-5 overflow-y-auto custom-scroll space-y-4">
+          <!-- Full Error Banner if strategy has last_error -->
+          <div x-show="detailModal.strategy?.last_error" class="p-3.5 rounded-xl bg-rose-950/60 border border-rose-500/45 space-y-1.5">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold text-rose-300">最近一次异常报错详情</span>
+              <button @click="copyText(detailModal.strategy?.last_error)" class="btn-ghost text-[11px] px-2 py-0.5">复制报错</button>
+            </div>
+            <pre class="text-xs text-rose-100 font-mono-num whitespace-pre-wrap break-all m-0 leading-relaxed" x-text="detailModal.strategy?.last_error"></pre>
+          </div>
+
           <table class="w-full text-left text-xs font-mono-num">
             <thead>
               <tr class="border-b border-[#223040] text-slate-400 font-sans">
@@ -1368,6 +1380,20 @@
             </tbody>
           </table>
           <div x-show="detailModal.cycles.length === 0" class="py-8 text-center text-slate-400 text-sm">该策略尚无成交轮次</div>
+
+          <!-- Strategy Recent Event Logs -->
+          <div x-show="detailModal.logs.length > 0" class="pt-3 border-t border-[#223040] space-y-2">
+            <div class="text-xs font-semibold text-slate-300">该策略最近运行日志</div>
+            <div class="space-y-1 max-h-48 overflow-y-auto custom-scroll font-mono-num text-[11px]">
+              <template x-for="lg in detailModal.logs" :key="lg.id">
+                <div class="flex items-start gap-2 p-2 rounded-lg bg-[#0d131b] border border-[#1a2533]">
+                  <span class="text-slate-500 shrink-0" x-text="fmtTime(lg.created_at)"></span>
+                  <span class="badge shrink-0" :class="lg.level==='ERROR' ? 'badge-red' : (lg.level==='WARN' ? 'badge-amber' : 'badge-blue')" x-text="lg.level"></span>
+                  <span class="text-slate-200 font-sans break-all" x-text="lg.message"></span>
+                </div>
+              </template>
+            </div>
+          </div>
         </div>
       </div>
     </div>

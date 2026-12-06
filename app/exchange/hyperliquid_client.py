@@ -209,15 +209,28 @@ class HyperliquidExchangeClient(ExchangeClient):
         if isinstance(res, dict) and res.get("status") != "ok":
             logger.warning("update_leverage response for %s: %s", symbol, res)
 
+    def _format_hl_error(self, raw_err: Any) -> str:
+        msg = str(raw_err.get("response", raw_err)) if isinstance(raw_err, dict) else str(raw_err)
+        low = msg.lower()
+        if "does not exist" in low:
+            return f"钱包或 API Wallet 未在 {self.mode} 激活/授权（请确认已在官网领水/入金并授权 API 钱包）｜原文: {msg}"
+        if "insufficient margin" in low or "insufficient balance" in low:
+            return f"账户可用保证金不足｜原文: {msg}"
+        if "minimum value" in low:
+            return f"下单金额低于 Hyperliquid 最低限额($10)｜原文: {msg}"
+        if "invalid price" in low or "tick" in low:
+            return f"委托价格精度不符合交易所要求｜原文: {msg}"
+        return msg
+
     def _parse_order_response(self, cloid: str, res: Any, is_maker: bool) -> OrderResult:
         if not isinstance(res, dict) or res.get("status") != "ok":
-            return OrderResult(cloid=cloid, status="FAILED", error_message=str(res))
+            return OrderResult(cloid=cloid, status="FAILED", error_message=self._format_hl_error(res))
         statuses = res.get("response", {}).get("data", {}).get("statuses", [])
         if not statuses:
-            return OrderResult(cloid=cloid, status="FAILED", error_message="Empty order status response")
+            return OrderResult(cloid=cloid, status="FAILED", error_message="交易所返回空订单状态")
         st = statuses[0]
         if "error" in st:
-            return OrderResult(cloid=cloid, status="FAILED", error_message=str(st["error"]))
+            return OrderResult(cloid=cloid, status="FAILED", error_message=self._format_hl_error(st["error"]))
         if "filled" in st:
             f = st["filled"]
             sz = float(f.get("totalSz", 0.0))

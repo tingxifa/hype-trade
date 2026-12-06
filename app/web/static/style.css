@@ -43,10 +43,10 @@ body {
 }
 
 .kpi-tile {
-  background: rgba(11, 16, 23, 0.72);
-  border: 1px solid #1e2c3c;
-  border-radius: 12px;
-  padding: 14px 16px;
+  background: rgba(11, 16, 23, 0.78);
+  border: 1px solid #203042;
+  border-radius: 10px;
+  padding: 10px 13px;
   transition: border-color 0.15s;
 }
 

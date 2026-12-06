@@ -542,11 +542,11 @@ function hypeApp() {
         initial_margin: 100,
         roll_mode: "CLOSE_REOPEN",
         trigger_type: "NET_ROE_PCT",
-        trigger_pct: 10,
+        trigger_pct: 5,
         profit_keep_ratio: 0,
         max_rolls: 0,
         take_profit_equity: "",
-        take_profit_pct: 0,
+        take_profit_pct: 100,
         on_take_profit: "PAUSE",
         order_type: "MARKET",
         market_slippage_pct: 0.5,
@@ -555,19 +555,19 @@ function hypeApp() {
         limit_timeout_sec: 60,
         limit_timeout_action: "FALLBACK_MARKET",
         stop_loss_type: "ROE_PCT",
-        stop_loss_pct: 10,
+        stop_loss_pct: 5,
         stop_loss_ref: "ANCHOR",
         trailing_stop_pct: 0,
         max_drawdown_pct: 0,
         reversal_stop_pct: 20,
-        on_stop_loss: "STOP",
-        cooldown_sec: 30,
+        on_stop_loss: "COOLDOWN_REOPEN",
+        cooldown_sec: 60,
         reentry_mode: "REBOUND",
         reentry_rebound_pct: 0.8,
         reentry_candle_interval: "5m",
         reentry_confirm_candles: 2,
         reentry_require_ema: true,
-        max_consecutive_losses: 3,
+        max_consecutive_losses: 0,
         auto_start: true,
       };
       this.formCoinSearch = "HYPE";
@@ -671,6 +671,18 @@ function hypeApp() {
           payload.take_profit_equity === "" || payload.take_profit_equity === null
             ? null
             : Number(payload.take_profit_equity);
+        for (const k of [
+          "profit_keep_ratio",
+          "max_rolls",
+          "take_profit_pct",
+          "trailing_stop_pct",
+          "max_drawdown_pct",
+          "reversal_stop_pct",
+          "cooldown_sec",
+          "max_consecutive_losses",
+        ]) {
+          payload[k] = Number(payload[k]) || 0;
+        }
 
         if (this.strategyModal.editingId) {
           delete payload.symbol;

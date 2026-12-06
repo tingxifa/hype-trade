@@ -4,7 +4,9 @@ function hypeApp() {
       checked: false,
       authenticated: false,
       username: "",
+      default_password_warning: false,
     },
+    viewMode: "",
     loginModalOpen: false,
     loginForm: {
       username: "admin",
@@ -30,6 +32,8 @@ function hypeApp() {
 
     summary: {
       trading_mode: "PAPER",
+      active_engine_mode: "PAPER",
+      is_viewing_active_mode: true,
       paper_initial_balance: null,
       account_equity: 0,
       available_balance: 0,
@@ -133,9 +137,11 @@ function hypeApp() {
         const data = await res.json();
         this.auth.authenticated = Boolean(data.authenticated);
         this.auth.username = data.username || "";
+        this.auth.default_password_warning = Boolean(data.default_password_warning);
         this.pwdForm.new_username = this.auth.username;
       } catch (e) {
         this.auth.authenticated = false;
+        this.auth.default_password_warning = false;
       } finally {
         this.auth.checked = true;
       }
@@ -160,9 +166,16 @@ function hypeApp() {
         }
         this.auth.authenticated = true;
         this.auth.username = data.username;
+        this.auth.default_password_warning = Boolean(data.default_password_warning);
         this.pwdForm.new_username = data.username;
         this.loginForm.password = "";
         this.loginModalOpen = false;
+        // Sync admin view to active running engine mode
+        this.viewMode = "";
+        if (this.equityChart) {
+          this.equityChart.destroy();
+          this.equityChart = null;
+        }
         this.showToast(`欢迎回来，${data.username}`);
         await this.reloadAllEnvironmentData();
       } catch (e) {
@@ -178,6 +191,7 @@ function hypeApp() {
       } catch (e) {}
       this.auth.authenticated = false;
       this.auth.username = "";
+      this.auth.default_password_warning = false;
       this.strategyModal.open = false;
       if (this.tab === "settings") {
         this.tab = "dashboard";
@@ -200,9 +214,10 @@ function hypeApp() {
           }),
         });
         this.auth.username = res.username;
+        this.auth.default_password_warning = Boolean(res.default_password_warning);
         this.pwdForm.current_password = "";
         this.pwdForm.new_password = "";
-        this.showToast("登录账号密码已更新");
+        this.showToast(res.message || "登录账号密码已更新");
       } catch (e) {
         this.showToast(e.message, "error");
       }
@@ -285,9 +300,25 @@ function hypeApp() {
         try {
           const msg = JSON.parse(evt.data);
           if (msg.type === "live_update") {
+            const wsMode = msg.summary?.trading_mode;
+            if (!this.viewMode && wsMode) {
+              this.viewMode = wsMode;
+            }
+            // If guest is browsing a different mode than the active running engine,
+            // only keep live ticker prices fresh without overwriting viewed mode data.
+            if (this.viewMode && wsMode && this.viewMode !== wsMode) {
+              this.summary.active_engine_mode = wsMode;
+              this.summary.is_viewing_active_mode = false;
+              this.summary.hype_price = msg.summary.hype_price;
+              this.summary.btc_price = msg.summary.btc_price;
+              this.summary.eth_price = msg.summary.eth_price;
+              this.summary.feed_status = msg.summary.feed_status;
+              return;
+            }
             const prevMode = this.summary.trading_mode;
             this.summary = { ...this.summary, ...msg.summary };
-            if (prevMode && msg.summary?.trading_mode && prevMode !== msg.summary.trading_mode) {
+            if (prevMode && wsMode && prevMode !== wsMode) {
+              this.viewMode = wsMode;
               this.reloadAllEnvironmentData();
               return;
             }
@@ -306,9 +337,27 @@ function hypeApp() {
       };
     },
 
+    modeQuery(prefix = "?") {
+      return this.viewMode ? `${prefix}mode=${encodeURIComponent(this.viewMode)}` : "";
+    },
+
     // ---------------- Top-Bar Environment Switching ----------------
     async switchEnvironment(targetMode) {
-      if (targetMode === this.summary.trading_mode) return;
+      // Guest: read-only local view switch (never mutates server engine mode)
+      if (!this.auth.authenticated) {
+        const cur = this.viewMode || this.summary.trading_mode;
+        if (targetMode === cur) return;
+        this.viewMode = targetMode;
+        if (this.equityChart) {
+          this.equityChart.destroy();
+          this.equityChart = null;
+        }
+        await this.reloadAllEnvironmentData();
+        this.showToast(`已切换至 ${this.modeLabel(targetMode)}（只读浏览，不影响后台运行盘）`);
+        return;
+      }
+
+      if (targetMode === this.summary.active_engine_mode && targetMode === this.summary.trading_mode) return;
       if (targetMode === "MAINNET") {
         if (!confirm("⚠️ 警告：即将切换到 Hyperliquid 生产主网实盘 (MAINNET)！所有操作将涉及真实 USDC 资金，确认切换吗？")) {
           return;
@@ -319,6 +368,7 @@ function hypeApp() {
           method: "PATCH",
           body: JSON.stringify({ trading_mode: targetMode }),
         });
+        this.viewMode = targetMode;
         this.showToast(`已切换至 ${this.modeLabel(targetMode)}，数据已按环境同步`);
         if (this.equityChart) {
           this.equityChart.destroy();
@@ -424,32 +474,35 @@ function hypeApp() {
 
     async loadSummary() {
       try {
-        this.summary = await this.api("/api/dashboard/summary");
+        this.summary = await this.api(`/api/dashboard/summary${this.modeQuery("?")}`);
+        if (!this.viewMode && this.summary.trading_mode) {
+          this.viewMode = this.summary.trading_mode;
+        }
       } catch (e) {}
     },
 
     async loadStrategies() {
       try {
-        this.strategies = await this.api("/api/strategies");
+        this.strategies = await this.api(`/api/strategies${this.modeQuery("?")}`);
       } catch (e) {}
     },
 
     async loadOrders() {
       try {
-        this.orders = await this.api("/api/orders?limit=150");
+        this.orders = await this.api(`/api/orders?limit=150${this.modeQuery("&")}`);
       } catch (e) {}
     },
 
     async loadCycles() {
       try {
-        this.cycles = await this.api("/api/cycles?limit=150");
+        this.cycles = await this.api(`/api/cycles?limit=150${this.modeQuery("&")}`);
       } catch (e) {}
     },
 
     async loadLogs() {
       try {
-        const q = this.logLevelFilter ? `?level=${this.logLevelFilter}&limit=150` : "?limit=150";
-        this.logs = await this.api(`/api/logs${q}`);
+        const levelPart = this.logLevelFilter ? `level=${encodeURIComponent(this.logLevelFilter)}&` : "";
+        this.logs = await this.api(`/api/logs?${levelPart}limit=150${this.modeQuery("&")}`);
       } catch (e) {}
     },
 
@@ -463,7 +516,7 @@ function hypeApp() {
 
     async loadEquityCurve() {
       try {
-        const rows = await this.api("/api/dashboard/equity-curve?limit=200");
+        const rows = await this.api(`/api/dashboard/equity-curve?limit=200${this.modeQuery("&")}`);
         const labels = rows.map((r) => this.fmtTime(r.timestamp));
         const values = rows.map((r) => r.account_equity);
         const ctx = document.getElementById("equityChart");
@@ -788,9 +841,11 @@ function hypeApp() {
       this.detailModal.cycles = [];
       this.detailModal.logs = [];
       try {
+        const m = st.trading_mode || this.viewMode || "";
+        const mParam = m ? `&mode=${encodeURIComponent(m)}` : "";
         const [cycles, logs] = await Promise.all([
           this.api(`/api/strategies/${st.id}/cycles`),
-          this.api(`/api/logs?strategy_id=${st.id}&limit=30`),
+          this.api(`/api/logs?strategy_id=${st.id}&limit=30${mParam}`),
         ]);
         this.detailModal.cycles = cycles;
         this.detailModal.logs = logs;

@@ -48,12 +48,16 @@ async def preview_strategy(req: PreviewRequest, engine: TradingEngine = Depends(
 @router.get("", response_model=list[StrategyOut])
 async def list_strategies(
     all_modes: bool = False,
+    mode: str | None = None,
     engine: TradingEngine = Depends(get_engine),
     db: Session = Depends(get_db),
 ):
     stmt = select(Strategy).order_by(desc(Strategy.id))
     if not all_modes:
-        stmt = stmt.where(Strategy.trading_mode == engine.trading_mode)
+        target_mode = (mode or engine.trading_mode).strip().upper()
+        if target_mode not in ("PAPER", "TESTNET", "MAINNET"):
+            raise HTTPException(status_code=400, detail=f"不支持的环境模式: {mode}")
+        stmt = stmt.where(Strategy.trading_mode == target_mode)
     rows = db.scalars(stmt).all()
     return [_serialize_strategy(s, engine) for s in rows]
 

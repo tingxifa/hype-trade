@@ -21,6 +21,9 @@ class AppSettings(BaseSettings):
     admin_username: str = "admin"
     admin_password: str = "hype123456"
     app_secret_key: str = ""
+    cookie_secure: bool = False
+    trust_proxy_headers: bool = False
+    enable_docs: bool = False
     database_url: str = f"sqlite:///{BASE_DIR / 'data' / 'hype_trade.db'}"
     app_host: str = "127.0.0.1"
     app_port: int = 8000

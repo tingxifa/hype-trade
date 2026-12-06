@@ -63,8 +63,9 @@
             <div class="text-sm font-bold tracking-wide leading-none">HYPE·TRADE</div>
           </div>
 
-          <!-- Environment Indicator (Interactive Switcher for Admin | Read-only Badge for Guest) -->
-          <div x-show="auth.authenticated" class="flex items-center bg-[#0a0f15] border border-[#223040] rounded-lg p-0.5 text-[11px] font-semibold">
+          <!-- Environment Switcher (Admin switches running engine; Guest switches read-only view) -->
+          <div class="flex items-center bg-[#0a0f15] border border-[#223040] rounded-lg p-0.5 text-[11px] font-semibold"
+               :title="auth.authenticated ? '点击切换交易引擎运行环境' : '只读模式：点击切换查看各盘数据，不影响后台运行盘'">
             <button @click="switchEnvironment('PAPER')"
                     class="px-2 py-0.5 rounded-md transition"
                     :class="summary.trading_mode === 'PAPER' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40' : 'text-slate-400 hover:text-slate-200'">
@@ -81,9 +82,9 @@
               生产实盘
             </button>
           </div>
-          <span x-show="!auth.authenticated" class="badge"
-                :class="summary.trading_mode === 'MAINNET' ? 'badge-red' : (summary.trading_mode === 'TESTNET' ? 'badge-amber' : 'badge-green')"
-                x-text="modeLabel(summary.trading_mode)"></span>
+          <span x-show="!auth.authenticated && summary.active_engine_mode && summary.active_engine_mode !== summary.trading_mode"
+                class="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-400/35 text-amber-300 whitespace-nowrap"
+                x-text="'仅查看 · 后台运行: ' + modeLabel(summary.active_engine_mode)"></span>
 
           <!-- Compact Live Ticker -->
           <div class="hidden xl:flex items-center gap-2.5 text-[11px] font-mono-num text-slate-300 pl-2.5 border-l border-[#223040]">
@@ -127,6 +128,17 @@
               <button @click="openLoginModal()" class="btn-primary text-xs px-3 py-1.5">管理员登录</button>
             </div>
           </template>
+        </div>
+      </div>
+
+      <!-- Default Password Security Warning Banner (Admin Only) -->
+      <div x-show="auth.authenticated && auth.default_password_warning"
+           class="border-t border-amber-500/40 bg-amber-950/75 text-amber-200 text-xs">
+        <div class="max-w-[1620px] mx-auto px-4 py-1.5 flex flex-wrap items-center justify-between gap-2">
+          <span>⚠️ 安全提醒：当前管理员账号仍在使用默认密码，若暴露在公网存在被接管风险，建议立即修改。</span>
+          <button @click="switchTab('settings')" class="px-2.5 py-0.5 rounded bg-amber-400/20 border border-amber-400/50 text-amber-200 hover:bg-amber-400/30 font-semibold">
+            立即去修改密码
+          </button>
         </div>
       </div>
 

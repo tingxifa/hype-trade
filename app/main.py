@@ -51,6 +51,9 @@ def create_app(
         title="Hype-Trade | Hyperliquid 自动滚仓交易系统",
         version="1.0.0",
         lifespan=lifespan,
+        docs_url="/docs" if settings.enable_docs else None,
+        redoc_url="/redoc" if settings.enable_docs else None,
+        openapi_url="/openapi.json" if settings.enable_docs else None,
     )
 
     if session_factory is not None:

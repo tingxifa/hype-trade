@@ -183,3 +183,70 @@ def test_full_api_lifecycle_and_wallet_settings(client: TestClient):
 
     deleted = client.delete(f"/api/strategies/{sid}")
     assert deleted.status_code == 200
+
+
+def test_security_hardening_and_guest_multimode_viewing(client: TestClient):
+    # 1. /docs and /openapi.json are disabled by default
+    assert client.get("/docs").status_code == 404
+    assert client.get("/openapi.json").status_code == 404
+
+    # 2. Unauthenticated guest does NOT see default_password_warning
+    me_guest = client.get("/api/auth/me").json()
+    assert me_guest["authenticated"] is False
+    assert me_guest["default_password_warning"] is False
+
+    # 3. Guest can freely switch read-only viewing across PAPER / TESTNET / MAINNET
+    #    WITHOUT mutating the server's active trading mode!
+    for m in ("PAPER", "TESTNET", "MAINNET"):
+        s = client.get(f"/api/dashboard/summary?mode={m}")
+        assert s.status_code == 200
+        s_json = s.json()
+        assert s_json["trading_mode"] == m
+        assert s_json["active_engine_mode"] == "PAPER"
+        assert s_json["is_viewing_active_mode"] is (m == "PAPER")
+        assert client.get(f"/api/dashboard/equity-curve?mode={m}").status_code == 200
+        assert client.get(f"/api/strategies?mode={m}").status_code == 200
+        assert client.get(f"/api/orders?mode={m}").status_code == 200
+        assert client.get(f"/api/cycles?mode={m}").status_code == 200
+        assert client.get(f"/api/logs?mode={m}").status_code == 200
+
+    # Invalid mode rejected cleanly
+    assert client.get("/api/dashboard/summary?mode=INVALID").status_code == 400
+    # Guest still cannot mutate server mode
+    assert client.patch("/api/settings", json={"trading_mode": "MAINNET"}).status_code == 401
+
+    # 4. Logged-in admin sees default_password_warning when still using hype123456
+    login_res = client.post("/api/auth/login", json={"username": "admin", "password": "hype123456"})
+    assert login_res.status_code == 200
+    assert login_res.json()["default_password_warning"] is True
+    old_cookie = client.cookies.get("hype_session")
+    assert old_cookie
+
+    # 5. Webhook SSRF protection rejects loopback & cloud metadata URLs
+    assert client.patch("/api/settings", json={"webhook_url": "http://127.0.0.1:8000/internal"}).status_code == 400
+    assert client.patch("/api/settings", json={"webhook_url": "http://169.254.169.254/latest/meta-data/"}).status_code == 400
+    assert client.patch("/api/settings", json={"webhook_url": "http://localhost:9000/hook"}).status_code == 400
+    assert client.patch("/api/settings", json={"webhook_url": "ftp://example.com/hook"}).status_code == 400
+
+    # 6. Changing password immediately revokes old stolen session cookie (token_version bump)
+    ch = client.post(
+        "/api/auth/change-password",
+        json={"current_password": "hype123456", "new_username": "admin", "new_password": "StrongPassword!2026"},
+    )
+    assert ch.status_code == 200
+    assert ch.json()["default_password_warning"] is False
+    new_cookie = client.cookies.get("hype_session")
+    assert new_cookie and new_cookie != old_cookie
+
+    # Replay old cookie -> MUST be rejected with 401!
+    client.cookies.set("hype_session", old_cookie)
+    assert client.get("/api/settings").status_code == 401
+
+    # New cookie works
+    client.cookies.set("hype_session", new_cookie)
+    assert client.get("/api/settings").status_code == 200
+
+    # 7. Logout revokes token server-side so replaying cookie fails with 401
+    assert client.post("/api/auth/logout").status_code == 200
+    client.cookies.set("hype_session", new_cookie)
+    assert client.get("/api/settings").status_code == 401

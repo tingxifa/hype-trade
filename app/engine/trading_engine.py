@@ -1993,11 +1993,15 @@ class TradingEngine:
             notional_value=round(st.position_size * cur_px, 2),
         )
 
-    async def get_dashboard_summary(self) -> dict[str, Any]:
-        acct = self._last_account_state or await self.client.get_account_state()
+    async def get_dashboard_summary(self, view_mode: str | None = None) -> dict[str, Any]:
+        target_mode = (view_mode or self.trading_mode).strip().upper()
+        if target_mode not in ("PAPER", "TESTNET", "MAINNET"):
+            target_mode = self.trading_mode
+        is_active_mode = target_mode == self.trading_mode
+
         with self.session_factory() as db:
             strats = db.scalars(
-                select(Strategy).where(Strategy.trading_mode == self.trading_mode)
+                select(Strategy).where(Strategy.trading_mode == target_mode)
             ).all()
             total_realized = sum(s.total_realized_pnl for s in strats)
             total_fees = sum(s.total_fees for s in strats)
@@ -2006,32 +2010,89 @@ class TradingEngine:
             active_cnt = sum(1 for s in strats if s.status in ACTIVE_STATUSES)
             holding_cnt = sum(1 for s in strats if s.status == "HOLDING")
 
-        if isinstance(self.client, PaperExchangeClient):
-            total_realized = self.client.realized_pnl
-            init_bal = self.client.initial_balance
-        else:
-            init_bal = None
+            total_notional = 0.0
+            strat_upnl = 0.0
+            for s in strats:
+                if s.position_size > 0:
+                    px = self._mids.get(s.symbol) or s.entry_price or 0.0
+                    total_notional += s.position_size * px
+                    if s.entry_price and px > 0:
+                        strat_upnl += calc_unrealized_pnl(s.side, s.entry_price, px, s.position_size)
 
-        total_notional = 0.0
-        for s in strats:
-            if s.position_size > 0:
-                px = self._mids.get(s.symbol) or s.entry_price or 0.0
-                total_notional += s.position_size * px
+            if is_active_mode:
+                acct = self._last_account_state or await self.client.get_account_state()
+                equity = acct.equity
+                available = acct.available_balance
+                margin_used = acct.total_margin_used
+                upnl = acct.unrealized_pnl
+                if isinstance(self.client, PaperExchangeClient):
+                    total_realized = self.client.realized_pnl
+                    init_bal: float | None = self.client.initial_balance
+                else:
+                    init_bal = None
+                price_overrides = self.client.get_price_overrides() if isinstance(self.client, PaperExchangeClient) else {}
+            elif target_mode == "PAPER":
+                init_bal = float(
+                    self._get_setting(db, "paper_initial_balance", str(env_settings.paper_initial_balance))
+                )
+                wallet_bal = float(
+                    self._get_setting(db, "paper_wallet_balance", str(init_bal))
+                )
+                saved_realized_raw = self._get_setting(db, "paper_realized_pnl", "")
+                if saved_realized_raw != "":
+                    total_realized = float(saved_realized_raw)
+                saved_margins_raw = self._get_setting(db, "paper_positions_margin", "")
+                margin_used = 0.0
+                if saved_margins_raw:
+                    try:
+                        margins_map = json.loads(saved_margins_raw)
+                        margin_used = sum(float(v) for v in margins_map.values() if float(v) > 0)
+                    except Exception:
+                        margin_used = sum(s.current_margin for s in strats if s.position_size > 0)
+                else:
+                    margin_used = sum(s.current_margin for s in strats if s.position_size > 0)
+                upnl = strat_upnl
+                equity = wallet_bal + upnl
+                available = max(0.0, wallet_bal - margin_used)
+                price_overrides = {}
+            else:
+                init_bal = None
+                snap = db.scalar(
+                    select(AccountSnapshot)
+                    .where(AccountSnapshot.trading_mode == target_mode)
+                    .order_by(desc(AccountSnapshot.id))
+                    .limit(1)
+                )
+                if snap is not None:
+                    equity = float(snap.account_equity)
+                    available = float(snap.available_balance)
+                    upnl = float(snap.unrealized_pnl)
+                    margin_used = max(0.0, equity - available)
+                    if margin_used <= 0:
+                        margin_used = sum(s.current_margin for s in strats if s.position_size > 0)
+                else:
+                    equity = 0.0
+                    available = 0.0
+                    upnl = strat_upnl
+                    margin_used = sum(s.current_margin for s in strats if s.position_size > 0)
+                price_overrides = {}
 
-        margin_util_pct = (acct.total_margin_used / acct.equity * 100.0) if acct.equity > 0 else 0.0
-        total_pnl_all = total_realized + acct.unrealized_pnl
-        total_return_pct = ((acct.equity - init_bal) / init_bal * 100.0) if (init_bal and init_bal > 0) else None
+        margin_util_pct = (margin_used / equity * 100.0) if equity > 0 else 0.0
+        total_pnl_all = total_realized + upnl
+        total_return_pct = ((equity - init_bal) / init_bal * 100.0) if (init_bal and init_bal > 0) else None
 
         feed_status = self.client.get_feed_status() if hasattr(self.client, "get_feed_status") else {}
         return {
-            "trading_mode": self.trading_mode,
+            "trading_mode": target_mode,
+            "active_engine_mode": self.trading_mode,
+            "is_viewing_active_mode": is_active_mode,
             "paper_initial_balance": round(init_bal, 2) if init_bal is not None else None,
-            "account_equity": round(acct.equity, 2),
-            "available_balance": round(acct.available_balance, 2),
-            "total_margin_used": round(acct.total_margin_used, 2),
+            "account_equity": round(equity, 2),
+            "available_balance": round(available, 2),
+            "total_margin_used": round(margin_used, 2),
             "margin_utilization_pct": round(margin_util_pct, 1),
             "total_notional_value": round(total_notional, 2),
-            "unrealized_pnl": round(acct.unrealized_pnl, 2),
+            "unrealized_pnl": round(upnl, 2),
             "total_realized_pnl": round(total_realized, 2),
             "total_pnl": round(total_pnl_all, 2),
             "total_return_pct": round(total_return_pct, 2) if total_return_pct is not None else None,
@@ -2044,7 +2105,7 @@ class TradingEngine:
             "hype_price": self._mids.get("HYPE"),
             "btc_price": self._mids.get("BTC"),
             "eth_price": self._mids.get("ETH"),
-            "price_overrides": self.client.get_price_overrides() if isinstance(self.client, PaperExchangeClient) else {},
+            "price_overrides": price_overrides,
             "feed_status": feed_status,
         }
 

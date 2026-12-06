@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from fastapi import APIRouter, Depends, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
@@ -16,20 +16,35 @@ def get_engine(request: Request) -> TradingEngine:
     return request.app.state.engine
 
 
+def _resolve_mode(mode: str | None, default_mode: str) -> str:
+    if not mode:
+        return default_mode
+    m = mode.strip().upper()
+    if m not in ("PAPER", "TESTNET", "MAINNET"):
+        raise HTTPException(status_code=400, detail=f"不支持的环境模式: {mode}")
+    return m
+
+
 @router.get("/api/dashboard/summary")
-async def dashboard_summary(engine: TradingEngine = Depends(get_engine)):
-    return await engine.get_dashboard_summary()
+async def dashboard_summary(
+    mode: str | None = None,
+    engine: TradingEngine = Depends(get_engine),
+):
+    target_mode = _resolve_mode(mode, engine.trading_mode)
+    return await engine.get_dashboard_summary(view_mode=target_mode)
 
 
 @router.get("/api/dashboard/equity-curve")
 async def equity_curve(
     limit: int = 200,
+    mode: str | None = None,
     engine: TradingEngine = Depends(get_engine),
     db: Session = Depends(get_db),
 ):
+    target_mode = _resolve_mode(mode, engine.trading_mode)
     rows = db.scalars(
         select(AccountSnapshot)
-        .where(AccountSnapshot.trading_mode == engine.trading_mode)
+        .where(AccountSnapshot.trading_mode == target_mode)
         .order_by(desc(AccountSnapshot.id))
         .limit(min(limit, 1000))
     ).all()

@@ -15,9 +15,10 @@ from app.models import SystemSetting
 
 SESSION_COOKIE_NAME = "hype_session"
 SESSION_TTL_SECONDS = 86400 * 7  # 7 days
+DEFAULT_FALLBACK_PASSWORD = "hype123456"
 
-# Simple in-memory login throttle: ip -> (fail_count, lock_until_ts)
-_LOGIN_FAILS: dict[str, tuple[int, float]] = {}
+# Simple in-memory login throttle: ip -> (fail_count, lock_until_ts, last_seen_ts)
+_LOGIN_FAILS: dict[str, tuple[int, float, float]] = {}
 
 
 def hash_password(password: str, salt_hex: str | None = None) -> str:
@@ -67,10 +68,41 @@ def ensure_default_admin(db: Session) -> None:
         db.commit()
 
 
+def get_token_version(db: Session) -> str:
+    row = db.get(SystemSetting, "auth_token_version")
+    if row and row.value:
+        return row.value
+    db.add(SystemSetting(key="auth_token_version", value="1"))
+    db.commit()
+    return "1"
+
+
+def bump_token_version(db: Session) -> str:
+    row = db.get(SystemSetting, "auth_token_version")
+    try:
+        nxt = str(int(row.value) + 1) if (row and row.value) else "2"
+    except ValueError:
+        nxt = str(int(time.time()))
+    if row:
+        row.value = nxt
+    else:
+        db.add(SystemSetting(key="auth_token_version", value=nxt))
+    db.commit()
+    return nxt
+
+
+def is_using_default_password(db: Session) -> bool:
+    p_row = db.get(SystemSetting, "auth_password_hash")
+    if not p_row or not p_row.value:
+        return False
+    return verify_password(DEFAULT_FALLBACK_PASSWORD, p_row.value)
+
+
 def create_session_token(db: Session, username: str) -> str:
     secret = _get_or_create_secret(db)
     exp = int(time.time()) + SESSION_TTL_SECONDS
-    payload = f"{username}|{exp}"
+    ver = get_token_version(db)
+    payload = f"{username}|{exp}|{ver}"
     sig = hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
     raw = f"{payload}|{sig}".encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("ascii")
@@ -81,13 +113,19 @@ def verify_session_token(db: Session, token: str | None) -> str | None:
         return None
     try:
         decoded = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
-        username, exp_str, sig = decoded.rsplit("|", 2)
+        parts = decoded.rsplit("|", 3)
+        if len(parts) != 4:
+            return None
+        username, exp_str, ver, sig = parts
         exp = int(exp_str)
         if time.time() > exp:
             return None
         secret = _get_or_create_secret(db)
-        expected_sig = hmac.new(secret, f"{username}|{exp_str}".encode("utf-8"), hashlib.sha256).hexdigest()
+        expected_sig = hmac.new(secret, f"{username}|{exp_str}|{ver}".encode("utf-8"), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(sig, expected_sig):
+            return None
+        # Ensure token version has not been revoked (password change / logout)
+        if ver != get_token_version(db):
             return None
         # Ensure username matches current configured admin
         u_row = db.get(SystemSetting, "auth_username")
@@ -155,22 +193,60 @@ def mask_secret(val: str) -> str:
     return f"{s[:6]}...{s[-4:]}"
 
 
+def get_client_ip(request: Request) -> str:
+    if env_settings.trust_proxy_headers:
+        xff = request.headers.get("x-forwarded-for", "").strip()
+        if xff:
+            return xff.split(",")[0].strip()
+        real_ip = request.headers.get("x-real-ip", "").strip()
+        if real_ip:
+            return real_ip
+    return request.client.host if request.client else "unknown"
+
+
+def is_https_request(request: Request) -> bool:
+    if env_settings.cookie_secure:
+        return True
+    if request.url.scheme == "https":
+        return True
+    if request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https":
+        return True
+    return False
+
+
+def _prune_login_fails(now: float) -> None:
+    if len(_LOGIN_FAILS) < 200:
+        return
+    stale = [ip for ip, (_, lock_until, last_seen) in _LOGIN_FAILS.items() if lock_until <= now and now - last_seen > 1800]
+    for ip in stale:
+        _LOGIN_FAILS.pop(ip, None)
+
+
 def check_login_throttle(client_ip: str) -> None:
-    fails, lock_until = _LOGIN_FAILS.get(client_ip, (0, 0.0))
     now = time.time()
+    _prune_login_fails(now)
+    fails, lock_until, _ = _LOGIN_FAILS.get(client_ip, (0, 0.0, 0.0))
     if lock_until > now:
         wait = int(lock_until - now) + 1
         raise HTTPException(status_code=429, detail=f"登录失败次数过多，请 {wait} 秒后再试")
 
 
 def record_login_result(client_ip: str, ok: bool) -> None:
+    now = time.time()
     if ok:
         _LOGIN_FAILS.pop(client_ip, None)
         return
-    fails, _ = _LOGIN_FAILS.get(client_ip, (0, 0.0))
+    fails, _, last_seen = _LOGIN_FAILS.get(client_ip, (0, 0.0, 0.0))
+    if last_seen and now - last_seen > 900:
+        fails = 0
     fails += 1
-    lock_until = time.time() + (30 if fails >= 5 else 0)
-    _LOGIN_FAILS[client_ip] = (fails, lock_until)
+    if fails >= 10:
+        lock_sec = 300
+    elif fails >= 5:
+        lock_sec = 60
+    else:
+        lock_sec = 0
+    _LOGIN_FAILS[client_ip] = (fails, now + lock_sec, now)
 
 
 def get_session_factory_from_app(app: Any):

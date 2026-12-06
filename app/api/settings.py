@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.auth import require_auth
+from app.engine.notifier import validate_webhook_url
 from app.engine.trading_engine import TradingEngine
 from app.exchange.paper import PaperExchangeClient
 from app.schemas import PaperPriceOverride, SettingsUpdate
@@ -21,8 +22,13 @@ async def get_settings(engine: TradingEngine = Depends(get_engine)):
 
 @router.patch("/api/settings")
 async def update_settings(req: SettingsUpdate, engine: TradingEngine = Depends(get_engine)):
+    payload = req.model_dump(exclude_unset=True)
+    if "webhook_url" in payload and payload["webhook_url"]:
+        ok, reason = validate_webhook_url(payload["webhook_url"])
+        if not ok:
+            raise HTTPException(status_code=400, detail=reason)
     try:
-        return await engine.update_settings(req.model_dump(exclude_unset=True))
+        return await engine.update_settings(payload)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

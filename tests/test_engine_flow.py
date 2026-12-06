@@ -496,14 +496,54 @@ async def test_smart_reentry_rebound_anti_falling_knife_and_circuit_breaker(env)
         assert st.status == "HOLDING"
         assert st.entry_price == pytest.approx(18.67, rel=1e-2)
 
-    # Loss #2: drops -2.5% to 18.20 -> hits max_consecutive_losses=2 -> PERMANENT STOP!
+    # Loss #2: drops -2.5% to 18.20 -> hits max_consecutive_losses=2 -> enters TREND_WAIT (15m cooldown + auto-scan)!
     paper.set_price_override("HYPE", 18.20)
     await engine.tick()
     with sf() as db:
         st = db.get(Strategy, sid)
         assert st.consecutive_losses == 2
-        assert st.status == "STOPPED"
+        assert st.status == "TREND_WAIT"
+        assert st.cooldown_until is not None
         assert st.stop_reason and "熔断" in st.stop_reason
+
+    # During mandatory 15m cooldown, even a strong rally MUST NOT wake prematurely
+    paper.set_price_override("HYPE", 19.00)
+    await engine.tick()
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "TREND_WAIT"
+
+    # Expire cooldown and feed favorable 15m candles + strong reclaim (> +1.5% above 18.20 -> 18.60) -> Track B auto-wakes!
+    from datetime import datetime, timedelta, timezone
+    from app.exchange.base import Candle
+
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        st.cooldown_until = datetime.now(timezone.utc) - timedelta(seconds=5)
+        db.commit()
+
+    async def _fake_15m_candles(symbol: str, interval: str = "15m", limit: int = 30):
+        return [
+            Candle(timestamp_ms=1000 * i, open=18.30, high=18.70, low=18.25, close=18.60, volume=100.0)
+            for i in range(1, 26)
+        ]
+
+    paper.get_candles = _fake_15m_candles
+    paper.set_price_override("HYPE", 18.60)
+    await engine.tick()
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "HOLDING"
+        assert st.consecutive_losses == 0
+        assert st.stop_reason is None
+
+    # Manual pause MUST stay PAUSED forever (never auto-wakes)
+    await engine.pause_strategy(sid)
+    paper.set_price_override("HYPE", 19.50)
+    await engine.tick()
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "PAUSED"
 
 
 @pytest.mark.asyncio

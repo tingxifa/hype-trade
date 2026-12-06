@@ -899,8 +899,11 @@ class TradingEngine:
 
     async def _handle_trend_wait(self, db: Session, st: Strategy, price: float) -> None:
         """
-        Macro hibernation after major trend reversal (-20% etc.).
-        Monitors 1h/4h EMA7/EMA20 alignment + candle confirmation + minimum rebound before auto-waking.
+        System auto-protection hibernation (TREND_WAIT) for:
+        1) Consecutive-loss circuit breaker: 15m mandatory cooldown + dual-track auto-wake
+           (Track A: 15m EMA7>EMA20 + rebound >= 2.0% | Track B: reclaim last_stop_price +1.5% & favorable 15m candle).
+        2) Macro reversal (-20% etc.): 1h/4h EMA7/EMA20 alignment + minimum rebound.
+        Manual PAUSED / STOPPED strategies never enter TREND_WAIT and never auto-wake.
         """
         if st.reentry_extreme_price is None:
             st.reentry_extreme_price = price
@@ -908,6 +911,88 @@ class TradingEngine:
             st.reentry_extreme_price = price
         elif st.side == "SHORT" and price > st.reentry_extreme_price:
             st.reentry_extreme_price = price
+
+        is_loss_breaker_wait = (
+            (st.max_consecutive_losses > 0 and st.consecutive_losses >= st.max_consecutive_losses)
+            or ("熔断" in (st.stop_reason or ""))
+        )
+
+        # Respect mandatory cooldown window (e.g., 15m after consecutive-loss circuit breaker)
+        if st.cooldown_until is not None:
+            cd = st.cooldown_until if st.cooldown_until.tzinfo else st.cooldown_until.replace(tzinfo=timezone.utc)
+            now = utcnow()
+            if now < cd:
+                rem = int((cd - now).total_seconds())
+                reb = calc_favorable_price_change_pct(st.side, st.reentry_extreme_price, price)
+                self._reentry_candle_eval[st.id] = {
+                    "ready": False,
+                    "is_loss_breaker": is_loss_breaker_wait,
+                    "cooldown_remaining_sec": rem,
+                    "rebound_pct": round(reb, 2),
+                    "progress_pct": round(max(0.0, min(100.0, (900 - rem) / 900.0 * 100.0)), 1),
+                    "summary": f"熔断强制冷静中，剩余 {rem // 60}分{rem % 60:02d}秒 · 实时跟踪极值 ${st.reentry_extreme_price:.5f}",
+                }
+                return
+
+        if is_loss_breaker_wait:
+            candles = await self.client.get_candles(st.symbol, "15m", limit=30)
+            ev = evaluate_macro_trend_recovery(
+                side=st.side,
+                candles=candles,
+                current_price=price,
+                extreme_price=st.reentry_extreme_price,
+                min_rebound_pct=2.0,
+                interval="15m",
+            )
+            track_a_ready = bool(ev.get("ready"))
+
+            stop_px = st.last_stop_price or st.reentry_extreme_price
+            reclaim_pct = calc_favorable_price_change_pct(st.side, stop_px, price)
+            last_candle_ok = bool(candles) and (
+                (candles[-1].close > candles[-1].open) if st.side == "LONG" else (candles[-1].close < candles[-1].open)
+            )
+            track_b_ready = (reclaim_pct >= 1.5) and last_candle_ok
+
+            prog_b = max(0.0, min(100.0, (reclaim_pct / 1.5) * 100.0)) if reclaim_pct > 0 else 0.0
+            ev["is_loss_breaker"] = True
+            ev["cooldown_remaining_sec"] = 0
+            ev["reclaim_pct"] = round(reclaim_pct, 2)
+            ev["progress_pct"] = round(max(float(ev.get("progress_pct", 0.0)), prog_b), 1)
+            ev["ready"] = track_a_ready or track_b_ready
+            if track_b_ready and not track_a_ready:
+                ev["summary"] = f"轨道B触发：强势收复止损位 +{reclaim_pct:.2f}% 且 15m 收{'阳' if st.side == 'LONG' else '阴'}"
+            else:
+                ev["summary"] = (
+                    f"{ev.get('summary', '15m 趋势扫描中')} | 收复止损位 {reclaim_pct:+.2f}%/1.5%"
+                )
+            self._reentry_candle_eval[st.id] = ev
+
+            if not ev["ready"]:
+                return
+
+            if st.current_margin * st.leverage < 10.0:
+                st.status = "STOPPED"
+                st.cooldown_until = None
+                st.stop_reason = f"熔断唤醒条件已满足，但剩余本金 ${st.current_margin:.2f} 不足最低下单额($10)自动停止"
+                self._log_event(st.id, "WARN", "TREND_WAKE_ABORT", st.stop_reason)
+                return
+
+            st.strategy_peak_price = price
+            st.consecutive_losses = 0
+            st.cooldown_until = None
+            st.reentry_extreme_price = None
+            st.stop_reason = None
+            self._reentry_candle_eval.pop(st.id, None)
+            st.status = "OPENING"
+
+            track_desc = "15m 均线趋势恢复" if track_a_ready else f"强势收复止损位 +{reclaim_pct:.2f}%"
+            wake_msg = (
+                f"连亏熔断自动唤醒（{track_desc}）！{ev.get('summary')} | 连亏已清零 | 重启本金 ${st.current_margin:.2f}"
+            )
+            self._log_event(st.id, "INFO", "LOSS_BREAKER_WAKE", wake_msg)
+            await self._notify("ROLL", f"策略「{st.name}」熔断休眠结束，自动唤醒重启", wake_msg)
+            await self._handle_opening(db, st, price)
+            return
 
         interval = st.trend_recovery_interval or "1h"
         candles = await self.client.get_candles(st.symbol, interval, limit=30)
@@ -937,6 +1022,7 @@ class TradingEngine:
 
         st.strategy_peak_price = price
         st.consecutive_losses = 0
+        st.cooldown_until = None
         st.reentry_extreme_price = None
         st.stop_reason = None
         self._reentry_candle_eval.pop(st.id, None)
@@ -1762,11 +1848,31 @@ class TradingEngine:
                 f"触发行情大反转平仓 @ ${fill_px:.4f}，进入大周期休眠（监控 {st.trend_recovery_interval} EMA7/EMA20 恢复 + 反弹 ≥ {st.trend_recovery_rebound_pct}%）",
             )
         elif loss_breaker_hit:
-            st.status = "STOPPED"
-            st.stop_reason = f"连续亏损止损 {st.consecutive_losses}/{st.max_consecutive_losses} 次触发熔断保护"
-            cb_msg = f"触发连续止损熔断：已连续亏损止损 {st.consecutive_losses}/{st.max_consecutive_losses} 次，策略自动停止保护本金 (${st.current_margin:.2f})"
-            self._log_event(st.id, "ERROR", "LOSS_CIRCUIT_BREAKER", cb_msg)
-            await self._notify("STOP_LOSS", f"策略「{st.name}」触发连亏熔断停止", cb_msg)
+            if (
+                st.on_stop_loss == "COOLDOWN_REOPEN"
+                and not max_rolls_reached
+                and st.current_margin * st.leverage >= 10.0
+            ):
+                st.status = "TREND_WAIT"
+                st.last_stop_price = fill_px
+                st.reentry_extreme_price = fill_px
+                st.cooldown_until = utcnow() + timedelta(seconds=900)
+                st.stop_reason = (
+                    f"连亏熔断休眠 ({st.consecutive_losses}/{st.max_consecutive_losses}次)："
+                    "冷静15分钟后按 15m 趋势/收复止损位自动唤醒"
+                )
+                cb_msg = (
+                    f"触发连续止损熔断（{st.consecutive_losses}/{st.max_consecutive_losses}次），"
+                    f"已进入自动休眠保护（冷静15分钟 + 15m 均线/收复止损位双轨自动唤醒 | 本金 ${st.current_margin:.2f}）"
+                )
+                self._log_event(st.id, "WARN", "LOSS_CIRCUIT_BREAKER", cb_msg)
+                await self._notify("STOP_LOSS", f"策略「{st.name}」触发连亏熔断，进入自动休眠扫描", cb_msg)
+            else:
+                st.status = "STOPPED"
+                st.stop_reason = f"连续亏损止损 {st.consecutive_losses}/{st.max_consecutive_losses} 次触发熔断保护"
+                cb_msg = f"触发连续止损熔断：已连续亏损止损 {st.consecutive_losses}/{st.max_consecutive_losses} 次，策略自动停止保护本金 (${st.current_margin:.2f})"
+                self._log_event(st.id, "ERROR", "LOSS_CIRCUIT_BREAKER", cb_msg)
+                await self._notify("STOP_LOSS", f"策略「{st.name}」触发连亏熔断停止", cb_msg)
         elif (
             reason == "STOP_LOSS"
             and st.on_stop_loss == "COOLDOWN_REOPEN"
@@ -1839,22 +1945,43 @@ class TradingEngine:
             if st.status == "TREND_WAIT" and cur_px:
                 direction = 1.0 if st.side == "LONG" else -1.0
                 extreme = st.reentry_extreme_price or cur_px
-                if st.trend_recovery_rebound_pct > 0:
+                is_lb = (
+                    (st.max_consecutive_losses > 0 and st.consecutive_losses >= st.max_consecutive_losses)
+                    or ("熔断" in (st.stop_reason or ""))
+                )
+                cd_rem = 0
+                if st.cooldown_until is not None:
+                    cd = st.cooldown_until if st.cooldown_until.tzinfo else st.cooldown_until.replace(tzinfo=timezone.utc)
+                    cd_rem = max(0, int((cd - utcnow()).total_seconds()))
+
+                if is_lb:
+                    re_trig_px = round_price_hl(extreme * (1.0 + direction * 0.02), sz_dec)
+                elif st.trend_recovery_rebound_pct > 0:
                     re_trig_px = round_price_hl(
                         extreme * (1.0 + direction * (st.trend_recovery_rebound_pct / 100.0)), sz_dec
                     )
+
                 ce = self._reentry_candle_eval.get(st.id)
                 if ce:
                     re_prog = float(ce.get("progress_pct", 0.0))
                     re_candle_sum = ce.get("summary", "")
                     reb = ce.get("rebound_pct", 0.0)
-                    re_text = (
-                        f"大周期休眠中 · 较极值反弹 +{max(0.0, reb):.2f}% / {st.trend_recovery_rebound_pct}%"
-                        if st.trend_recovery_rebound_pct > 0
-                        else f"大周期休眠中 · 等待 {st.trend_recovery_interval} 均线趋势恢复"
-                    )
+                    if is_lb and cd_rem > 0:
+                        re_text = f"连亏熔断休眠 · 冷静期剩余 {cd_rem // 60}m{cd_rem % 60:02d}s · 反弹 +{max(0.0, reb):.2f}%"
+                    elif is_lb:
+                        re_text = f"连亏熔断休眠 · 自动扫描中（15m趋势+2% / 收复止损+1.5%）"
+                    else:
+                        re_text = (
+                            f"大周期休眠中 · 较极值反弹 +{max(0.0, reb):.2f}% / {st.trend_recovery_rebound_pct}%"
+                            if st.trend_recovery_rebound_pct > 0
+                            else f"大周期休眠中 · 等待 {st.trend_recovery_interval} 均线趋势恢复"
+                        )
                 else:
-                    re_text = f"正在拉取 {st.trend_recovery_interval} 大周期 K 线..."
+                    re_text = (
+                        f"连亏熔断休眠 · 冷静期剩余 {cd_rem // 60}m{cd_rem % 60:02d}s"
+                        if (is_lb and cd_rem > 0)
+                        else ("连亏熔断休眠 · 正在拉取 15m K线..." if is_lb else f"正在拉取 {st.trend_recovery_interval} 大周期 K 线...")
+                    )
             elif st.status == "COOLDOWN" and cur_px:
                 mode = (st.reentry_mode or "REBOUND").upper()
                 direction = 1.0 if st.side == "LONG" else -1.0

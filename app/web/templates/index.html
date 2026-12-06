@@ -146,128 +146,149 @@
         </div>
       </div>
 
-      <!-- STICKY PINNED BOXED ACCOUNT ASSET PANEL (Always pinned at top while scrolling) -->
+      <!-- STICKY PINNED BOXED ACCOUNT ASSET PANEL + COMPACT EQUITY CURVE -->
       <div class="border-t border-[#1c2838] bg-[#0b1017]/95">
-        <div class="max-w-[1620px] mx-auto px-4 py-2.5 space-y-2">
-          <!-- Row A: 4 Boxed KPI Cards with Visual Equation (= + +) -->
-          <div class="flex flex-col xl:flex-row items-stretch xl:items-center gap-2">
-            <!-- 1. Total Equity -->
-            <div class="kpi-tile flex-1 border-emerald-500/35 bg-emerald-950/20">
-              <div class="flex items-center justify-between text-[11px] text-slate-400">
-                <span class="flex items-center gap-1.5">
-                  <span>账户总权益 (USDC)</span>
-                  <span x-show="summary.trading_mode !== 'PAPER' && summary.account_mode"
-                        class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-emerald-300"
-                        x-text="summary.account_mode === 'UNIFIED' ? 'HL 统一账户' : (summary.account_mode === 'PORTFOLIO_MARGIN' ? 'HL 组合保证金' : 'HL 合约账户')"></span>
-                </span>
-                <span x-show="summary.total_return_pct !== null && summary.total_return_pct !== undefined"
-                      class="font-mono-num font-bold text-xs"
-                      :class="(summary.total_return_pct || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
-                      x-text="fmtSignedPct(summary.total_return_pct)"></span>
+        <div class="max-w-[1620px] mx-auto px-4 py-2.5">
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-2.5 items-stretch">
+            <!-- Left 9 cols: KPI Cards + Allocation Bar + Performance Row -->
+            <div class="xl:col-span-9 space-y-2">
+              <!-- Row A: 4 Boxed KPI Cards with Visual Equation -->
+              <div class="flex flex-col lg:flex-row items-stretch lg:items-center gap-2">
+                <!-- 1. Total Equity -->
+                <div class="kpi-tile flex-1 border-emerald-500/35 bg-emerald-950/20">
+                  <div class="flex items-center justify-between text-[11px] text-slate-400">
+                    <span class="flex items-center gap-1.5">
+                      <span>账户总权益 (USDC)</span>
+                      <span x-show="summary.trading_mode !== 'PAPER' && summary.account_mode"
+                            class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-emerald-300"
+                            x-text="summary.account_mode === 'UNIFIED' ? 'HL 统一账户' : (summary.account_mode === 'PORTFOLIO_MARGIN' ? 'HL 组合保证金' : 'HL 合约账户')"></span>
+                    </span>
+                    <span x-show="summary.total_return_pct !== null && summary.total_return_pct !== undefined"
+                          class="font-mono-num font-bold text-xs"
+                          :class="(summary.total_return_pct || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
+                          x-text="fmtSignedPct(summary.total_return_pct)"></span>
+                  </div>
+                  <div class="text-xl sm:text-2xl font-bold font-mono-num text-white mt-0.5 leading-tight whitespace-nowrap"
+                       x-text="'$' + fmtNum(summary.account_equity, 2)"></div>
+                  <div class="text-[11px] text-slate-400 mt-1 font-mono-num whitespace-nowrap">
+                    <span x-show="summary.paper_initial_balance" x-text="'初始 $' + fmtNum(summary.paper_initial_balance, 0) + ' · '"></span>策略净盈亏
+                    <span class="font-semibold" :class="(summary.total_pnl || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
+                          x-text="fmtSigned(summary.total_pnl, 2)"></span>
+                    <span x-show="summary.trading_mode !== 'PAPER' && summary.spot_equity > 0.01" class="text-slate-400"
+                          x-text="summary.account_mode === 'STANDARD' ? (' · 现货 $' + fmtNum(summary.spot_equity, 2)) : (' · 含现货币 $' + fmtNum(summary.spot_equity, 2))"></span>
+                  </div>
+                </div>
+
+                <div class="hidden lg:flex op-sign">=</div>
+
+                <!-- 2. Margin Used -->
+                <div class="kpi-tile flex-1">
+                  <div class="flex items-center justify-between text-[11px] text-slate-400">
+                    <span class="flex items-center gap-1.5">
+                      <span class="w-2 h-2 rounded-full bg-indigo-400 inline-block"></span>
+                      <span>持仓占用保证金</span>
+                    </span>
+                    <span class="font-mono-num font-semibold text-indigo-300" x-text="fmtNum(summary.margin_utilization_pct, 1) + '%'"></span>
+                  </div>
+                  <div class="text-xl sm:text-2xl font-bold font-mono-num text-indigo-300 mt-0.5 leading-tight whitespace-nowrap"
+                       x-text="'$' + fmtNum(summary.total_margin_used, 2)"></div>
+                  <div class="text-[11px] text-slate-400 mt-1 font-mono-num whitespace-nowrap">
+                    持仓 <span class="text-slate-200 font-semibold" x-text="summary.holding_strategies"></span> 个 · 杠杆敞口 <span class="text-slate-200" x-text="'$' + fmtNum(summary.total_notional_value, 0)"></span>
+                  </div>
+                </div>
+
+                <div class="hidden lg:flex op-sign">+</div>
+
+                <!-- 3. Available Balance -->
+                <div class="kpi-tile flex-1">
+                  <div class="flex items-center justify-between text-[11px] text-slate-400">
+                    <span class="flex items-center gap-1.5">
+                      <span class="w-2 h-2 rounded-full bg-sky-400 inline-block"></span>
+                      <span>可用保证金 (空闲)</span>
+                    </span>
+                    <span class="font-mono-num font-semibold text-sky-300"
+                          x-text="summary.account_equity > 0 ? fmtNum((summary.available_balance / summary.account_equity) * 100, 1) + '%' : '0.0%'"></span>
+                  </div>
+                  <div class="text-xl sm:text-2xl font-bold font-mono-num text-sky-300 mt-0.5 leading-tight whitespace-nowrap"
+                       x-text="'$' + fmtNum(summary.available_balance, 2)"></div>
+                  <div class="text-[11px] text-slate-400 mt-1 font-mono-num whitespace-nowrap">
+                    抽水锁定利润 <span class="text-emerald-300" x-text="'$' + fmtNum(summary.total_locked_profit, 2)"></span>
+                  </div>
+                </div>
+
+                <div class="hidden lg:flex op-sign"
+                     x-text="summary.trading_mode === 'PAPER' ? '+' : '|'"
+                     :title="summary.trading_mode === 'PAPER' ? '总权益 = 占用保证金 + 可用保证金 + 未实现盈亏' : 'Hyperliquid 实时总权益与保证金已包含未实现盈亏'"></div>
+
+                <!-- 4. Unrealized PnL -->
+                <div class="kpi-tile flex-1">
+                  <div class="flex items-center justify-between text-[11px] text-slate-400">
+                    <span class="flex items-center gap-1.5">
+                      <span class="w-2 h-2 rounded-full inline-block" :class="summary.unrealized_pnl >= 0 ? 'bg-emerald-400' : 'bg-rose-400'"></span>
+                      <span>实时未实现盈亏</span>
+                    </span>
+                    <span class="font-mono-num text-[11px]"
+                          :class="summary.unrealized_pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'"
+                          x-text="summary.account_equity > 0 ? fmtSignedPct((summary.unrealized_pnl / summary.account_equity) * 100) : '0.00%'"></span>
+                  </div>
+                  <div class="text-xl sm:text-2xl font-bold font-mono-num mt-0.5 leading-tight whitespace-nowrap"
+                       :class="summary.unrealized_pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'"
+                       x-text="fmtSigned(summary.unrealized_pnl, 2)"></div>
+                  <div class="text-[11px] text-slate-400 mt-1 font-mono-num whitespace-nowrap"
+                       x-text="summary.trading_mode === 'PAPER' ? '实时浮动盈亏 · WS 同步' : '已实时计入 HL 账户总权益'">
+                  </div>
+                </div>
               </div>
-              <div class="text-xl sm:text-2xl font-bold font-mono-num text-white mt-0.5 leading-tight whitespace-nowrap"
-                   x-text="'$' + fmtNum(summary.account_equity, 2)"></div>
-              <div class="text-[11px] text-slate-400 mt-1 font-mono-num whitespace-nowrap">
-                <span x-show="summary.paper_initial_balance" x-text="'初始 $' + fmtNum(summary.paper_initial_balance, 0) + ' · '"></span>策略净盈亏
-                <span class="font-semibold" :class="(summary.total_pnl || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'"
-                      x-text="fmtSigned(summary.total_pnl, 2)"></span>
-                <span x-show="summary.trading_mode !== 'PAPER' && summary.spot_equity > 0.01" class="text-slate-400"
-                      x-text="summary.account_mode === 'STANDARD' ? (' · 现货 $' + fmtNum(summary.spot_equity, 2)) : (' · 含现货币 $' + fmtNum(summary.spot_equity, 2))"></span>
+
+              <!-- Capital Allocation Stacked Bar -->
+              <div class="w-full h-1.5 bg-[#0b1017] rounded-full overflow-hidden border border-[#1f2e3f] flex">
+                <div class="h-full bg-indigo-400/90 transition-all duration-300"
+                     :style="'width:' + Math.min(100, Math.max(0, summary.margin_utilization_pct || 0)) + '%'"
+                     title="持仓占用保证金"></div>
+                <div class="h-full bg-sky-400/85 transition-all duration-300"
+                     :style="'width:' + Math.min(100, Math.max(0, summary.account_equity > 0 ? (summary.available_balance / summary.account_equity) * 100 : 0)) + '%'"
+                     title="可用保证金"></div>
+                <div x-show="summary.trading_mode === 'PAPER' && summary.unrealized_pnl > 0" class="h-full bg-emerald-400 transition-all duration-300"
+                     :style="'width:' + Math.min(100, Math.max(0, summary.account_equity > 0 ? (summary.unrealized_pnl / summary.account_equity) * 100 : 0)) + '%'"
+                     title="未实现盈利"></div>
+              </div>
+
+              <!-- Row B: 4 Compact Performance Boxes -->
+              <div class="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs font-mono-num">
+                <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#0c121a] border border-[#1a2634]">
+                  <span class="text-slate-400 font-sans">累计已实现净盈亏</span>
+                  <span class="font-bold text-sm" :class="summary.total_realized_pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'"
+                        x-text="fmtSigned(summary.total_realized_pnl, 2)"></span>
+                </div>
+                <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#0c121a] border border-[#1a2634]">
+                  <span class="text-slate-400 font-sans">累计手续费</span>
+                  <span class="font-semibold text-amber-300 text-sm" x-text="'$' + fmtNum(summary.total_fees, 4)"></span>
+                </div>
+                <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#0c121a] border border-[#1a2634]">
+                  <span class="text-slate-400 font-sans">活跃 / 全部策略</span>
+                  <span class="text-sm"><b class="text-emerald-300" x-text="summary.active_strategies"></b> <span class="text-slate-500">/</span> <span class="text-slate-200" x-text="summary.total_strategies"></span></span>
+                </div>
+                <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#0c121a] border border-[#1a2634]">
+                  <span class="text-slate-400 font-sans">累计滚仓轮次</span>
+                  <span class="font-bold text-emerald-300 text-sm" x-text="summary.total_rolls + ' 次'"></span>
+                </div>
               </div>
             </div>
 
-            <div class="hidden xl:flex op-sign">=</div>
-
-            <!-- 2. Margin Used -->
-            <div class="kpi-tile flex-1">
-              <div class="flex items-center justify-between text-[11px] text-slate-400">
-                <span class="flex items-center gap-1.5">
-                  <span class="w-2 h-2 rounded-full bg-indigo-400 inline-block"></span>
-                  <span>持仓占用保证金</span>
-                </span>
-                <span class="font-mono-num font-semibold text-indigo-300" x-text="fmtNum(summary.margin_utilization_pct, 1) + '%'"></span>
+            <!-- Right 3 cols: Compact Sticky Equity Curve Box -->
+            <div class="xl:col-span-3 flex flex-col justify-between px-3 py-2 rounded-xl bg-[#0c121a] border border-[#1d2a3a]">
+              <div class="flex items-center justify-between mb-1">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="text-[11px] font-semibold text-slate-200 whitespace-nowrap">账户净值走势</span>
+                  <span class="text-[10px] text-slate-500 truncate" x-text="summary.trading_mode"></span>
+                </div>
+                <button @click="loadEquityCurve()" class="text-[10px] px-1.5 py-0.5 rounded bg-[#14202d] text-slate-300 hover:text-emerald-300 border border-[#223040] transition">
+                  刷新
+                </button>
               </div>
-              <div class="text-xl sm:text-2xl font-bold font-mono-num text-indigo-300 mt-0.5 leading-tight whitespace-nowrap"
-                   x-text="'$' + fmtNum(summary.total_margin_used, 2)"></div>
-              <div class="text-[11px] text-slate-400 mt-1 font-mono-num whitespace-nowrap">
-                持仓 <span class="text-slate-200 font-semibold" x-text="summary.holding_strategies"></span> 个 · 杠杆敞口 <span class="text-slate-200" x-text="'$' + fmtNum(summary.total_notional_value, 0)"></span>
+              <div class="h-[92px] relative w-full">
+                <canvas id="equityChart"></canvas>
               </div>
-            </div>
-
-            <div class="hidden xl:flex op-sign">+</div>
-
-            <!-- 3. Available Balance -->
-            <div class="kpi-tile flex-1">
-              <div class="flex items-center justify-between text-[11px] text-slate-400">
-                <span class="flex items-center gap-1.5">
-                  <span class="w-2 h-2 rounded-full bg-sky-400 inline-block"></span>
-                  <span>可用保证金 (空闲)</span>
-                </span>
-                <span class="font-mono-num font-semibold text-sky-300"
-                      x-text="summary.account_equity > 0 ? fmtNum((summary.available_balance / summary.account_equity) * 100, 1) + '%' : '0.0%'"></span>
-              </div>
-              <div class="text-xl sm:text-2xl font-bold font-mono-num text-sky-300 mt-0.5 leading-tight whitespace-nowrap"
-                   x-text="'$' + fmtNum(summary.available_balance, 2)"></div>
-              <div class="text-[11px] text-slate-400 mt-1 font-mono-num whitespace-nowrap">
-                抽水锁定利润 <span class="text-emerald-300" x-text="'$' + fmtNum(summary.total_locked_profit, 2)"></span>
-              </div>
-            </div>
-
-            <div class="hidden xl:flex op-sign"
-                 x-text="summary.trading_mode === 'PAPER' ? '+' : '|'"
-                 :title="summary.trading_mode === 'PAPER' ? '总权益 = 占用保证金 + 可用保证金 + 未实现盈亏' : 'Hyperliquid 实时总权益与保证金已包含未实现盈亏'"></div>
-
-            <!-- 4. Unrealized PnL -->
-            <div class="kpi-tile flex-1">
-              <div class="flex items-center justify-between text-[11px] text-slate-400">
-                <span class="flex items-center gap-1.5">
-                  <span class="w-2 h-2 rounded-full inline-block" :class="summary.unrealized_pnl >= 0 ? 'bg-emerald-400' : 'bg-rose-400'"></span>
-                  <span>实时未实现盈亏</span>
-                </span>
-                <span class="font-mono-num text-[11px]"
-                      :class="summary.unrealized_pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'"
-                      x-text="summary.account_equity > 0 ? fmtSignedPct((summary.unrealized_pnl / summary.account_equity) * 100) : '0.00%'"></span>
-              </div>
-              <div class="text-xl sm:text-2xl font-bold font-mono-num mt-0.5 leading-tight whitespace-nowrap"
-                   :class="summary.unrealized_pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'"
-                   x-text="fmtSigned(summary.unrealized_pnl, 2)"></div>
-              <div class="text-[11px] text-slate-400 mt-1 font-mono-num whitespace-nowrap"
-                   x-text="summary.trading_mode === 'PAPER' ? '实时浮动盈亏 · WS 同步' : '已实时计入 HL 账户总权益'">
-              </div>
-            </div>
-          </div>
-
-          <!-- Capital Allocation Stacked Bar -->
-          <div class="w-full h-1.5 bg-[#0b1017] rounded-full overflow-hidden border border-[#1f2e3f] flex">
-            <div class="h-full bg-indigo-400/90 transition-all duration-300"
-                 :style="'width:' + Math.min(100, Math.max(0, summary.margin_utilization_pct || 0)) + '%'"
-                 title="持仓占用保证金"></div>
-            <div class="h-full bg-sky-400/85 transition-all duration-300"
-                 :style="'width:' + Math.min(100, Math.max(0, summary.account_equity > 0 ? (summary.available_balance / summary.account_equity) * 100 : 0)) + '%'"
-                 title="可用保证金"></div>
-            <div x-show="summary.trading_mode === 'PAPER' && summary.unrealized_pnl > 0" class="h-full bg-emerald-400 transition-all duration-300"
-                 :style="'width:' + Math.min(100, Math.max(0, summary.account_equity > 0 ? (summary.unrealized_pnl / summary.account_equity) * 100 : 0)) + '%'"
-                 title="未实现盈利"></div>
-          </div>
-
-          <!-- Row B: 4 Compact Performance Boxes -->
-          <div class="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs font-mono-num">
-            <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#0c121a] border border-[#1a2634]">
-              <span class="text-slate-400 font-sans">累计已实现净盈亏</span>
-              <span class="font-bold text-sm" :class="summary.total_realized_pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'"
-                    x-text="fmtSigned(summary.total_realized_pnl, 2)"></span>
-            </div>
-            <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#0c121a] border border-[#1a2634]">
-              <span class="text-slate-400 font-sans">累计手续费</span>
-              <span class="font-semibold text-amber-300 text-sm" x-text="'$' + fmtNum(summary.total_fees, 4)"></span>
-            </div>
-            <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#0c121a] border border-[#1a2634]">
-              <span class="text-slate-400 font-sans">活跃 / 全部策略</span>
-              <span class="text-sm"><b class="text-emerald-300" x-text="summary.active_strategies"></b> <span class="text-slate-500">/</span> <span class="text-slate-200" x-text="summary.total_strategies"></span></span>
-            </div>
-            <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#0c121a] border border-[#1a2634]">
-              <span class="text-slate-400 font-sans">累计滚仓轮次</span>
-              <span class="font-bold text-emerald-300 text-sm" x-text="summary.total_rolls + ' 次'"></span>
             </div>
           </div>
         </div>
@@ -288,83 +309,60 @@
       <!-- ==================== TAB 1: DASHBOARD ==================== -->
       <section x-show="tab === 'dashboard'" x-cloak class="space-y-4">
 
-        <!-- Chart + Paper Simulator Panel -->
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div class="card p-4" :class="(auth.authenticated && summary.trading_mode === 'PAPER') ? 'lg:col-span-8' : 'lg:col-span-12'">
-            <div class="flex items-center justify-between mb-3">
-              <div>
-                <h2 class="text-sm font-semibold">账户净值走势 <span class="text-xs text-slate-400 font-normal" x-text="'(' + modeLabel(summary.trading_mode) + ')'"></span></h2>
-                <p class="text-xs text-slate-400" x-text="feedStatusText()"></p>
-              </div>
-              <button @click="loadEquityCurve()" class="btn-ghost text-xs">刷新曲线</button>
+        <!-- Paper Trading Price Simulator (Only visible for logged-in admin in PAPER mode) -->
+        <div x-show="auth.authenticated && summary.trading_mode === 'PAPER'" class="card p-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+            <div class="flex items-center gap-2">
+              <h2 class="text-xs font-semibold text-emerald-300">模拟盘行情演练台</h2>
+              <span class="badge badge-green">PAPER 专属</span>
+              <span class="text-[11px] text-slate-400 hidden md:inline">可一键推动模拟价格，实时验证滚仓复利 / 限价偏移 / 反向止损</span>
             </div>
-            <div class="h-60 relative">
-              <canvas id="equityChart"></canvas>
+            <div x-show="Object.keys(summary.price_overrides || {}).length > 0" class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[11px] text-amber-300">手动锁价:</span>
+              <template x-for="(px, sym) in (summary.price_overrides || {})" :key="sym">
+                <span class="badge badge-amber font-mono-num cursor-pointer" @click="clearSimPrice(sym)" title="点击恢复实时行情">
+                  <span x-text="sym + ': $' + px + ' ×'"></span>
+                </span>
+              </template>
             </div>
           </div>
-
-          <!-- Paper Trading Price Simulator (Only visible for logged-in admin in PAPER mode) -->
-          <div x-show="auth.authenticated && summary.trading_mode === 'PAPER'" class="card p-4 lg:col-span-4 flex flex-col justify-between">
-            <div>
-              <div class="flex items-center justify-between mb-2">
-                <h2 class="text-sm font-semibold text-emerald-300">模拟盘行情演练台</h2>
-                <span class="badge badge-green">PAPER 专属</span>
-              </div>
-              <p class="text-xs text-slate-400 mb-3">
-                可一键推动模拟价格，实时验证 <b>滚仓复利 / 限价偏移成交 / 反向止损</b>。
-              </p>
-              <div class="grid grid-cols-2 gap-2 mb-3">
-                <!-- Searchable Coin Combobox for Simulator -->
-                <div class="relative" @click.outside="simCoinDropdown = false">
-                  <label class="text-[11px] text-slate-400 block mb-1">检索币种</label>
-                  <input type="text"
-                         x-model="simTool.search"
-                         @focus="simCoinDropdown = true"
-                         @input="simCoinDropdown = true"
-                         placeholder="输入如 HYPE / BTC"
-                         class="input-dark font-mono-num uppercase" />
-                  <div x-show="simCoinDropdown" x-cloak
-                       class="absolute left-0 right-0 mt-1 max-h-48 overflow-y-auto custom-scroll bg-[#0d131b] border border-[#2b3c50] rounded-lg shadow-2xl z-30">
-                    <template x-for="c in searchCoins(simTool.search)" :key="c.symbol">
-                      <button type="button" @click="selectSimCoin(c.symbol)"
-                              class="w-full px-2.5 py-1.5 text-left text-xs hover:bg-emerald-400/15 flex items-center justify-between font-mono-num">
-                        <span class="font-bold text-white" x-text="c.symbol"></span>
-                        <span class="text-slate-400" x-text="fmtPrice(c.mark_price)"></span>
-                      </button>
-                    </template>
-                  </div>
-                </div>
-                <div>
-                  <label class="text-[11px] text-slate-400 block mb-1">指定目标价 (USD)</label>
-                  <input type="number" step="any" x-model="simTool.customPrice" placeholder="如 23.5" class="input-dark font-mono-num" />
-                </div>
-              </div>
-              <div class="grid grid-cols-4 gap-1.5 mb-2">
-                <button @click="bumpSimPrice(-10)" class="btn-danger text-xs py-1.5">-10%</button>
-                <button @click="bumpSimPrice(-2)" class="btn-danger text-xs py-1.5">-2%</button>
-                <button @click="bumpSimPrice(-0.5)" class="btn-ghost text-xs py-1.5 text-rose-300">-0.5%</button>
-                <button @click="bumpSimPrice(0.5)" class="btn-ghost text-xs py-1.5 text-emerald-300">+0.5%</button>
-              </div>
-              <div class="grid grid-cols-3 gap-1.5 mb-3">
-                <button @click="bumpSimPrice(2)" class="btn-ghost text-xs py-1.5 text-emerald-300 border-emerald-500/30">+2%</button>
-                <button @click="bumpSimPrice(2.2)" class="btn-ghost text-xs py-1.5 text-emerald-300 border-emerald-500/30">+2.2%</button>
-                <button @click="bumpSimPrice(5)" class="btn-ghost text-xs py-1.5 text-emerald-300 border-emerald-500/30">+5%</button>
-              </div>
-              <div class="flex gap-2">
-                <button @click="applyCustomSimPrice()" class="btn-primary flex-1 text-xs">设定该模拟价</button>
-                <button @click="clearSimPrice(simTool.symbol)" class="btn-ghost text-xs">恢复真实行情</button>
-              </div>
-            </div>
-
-            <div x-show="Object.keys(summary.price_overrides || {}).length > 0" class="mt-3 pt-3 border-t border-[#223040]">
-              <div class="text-[11px] text-amber-300 mb-1">当前手动锁定价格：</div>
-              <div class="flex flex-wrap gap-1.5">
-                <template x-for="(px, sym) in (summary.price_overrides || {})" :key="sym">
-                  <span class="badge badge-amber font-mono-num cursor-pointer" @click="clearSimPrice(sym)" title="点击恢复实时行情">
-                    <span x-text="sym + ': $' + px + ' ×'"></span>
-                  </span>
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-2 items-end">
+            <!-- Searchable Coin Combobox for Simulator -->
+            <div class="relative lg:col-span-2" @click.outside="simCoinDropdown = false">
+              <label class="text-[10px] text-slate-400 block mb-1">检索币种</label>
+              <input type="text"
+                     x-model="simTool.search"
+                     @focus="simCoinDropdown = true"
+                     @input="simCoinDropdown = true"
+                     placeholder="输入如 HYPE / BTC"
+                     class="input-dark font-mono-num uppercase py-1.5 text-xs" />
+              <div x-show="simCoinDropdown" x-cloak
+                   class="absolute left-0 right-0 mt-1 max-h-48 overflow-y-auto custom-scroll bg-[#0d131b] border border-[#2b3c50] rounded-lg shadow-2xl z-30">
+                <template x-for="c in searchCoins(simTool.search)" :key="c.symbol">
+                  <button type="button" @click="selectSimCoin(c.symbol)"
+                          class="w-full px-2.5 py-1.5 text-left text-xs hover:bg-emerald-400/15 flex items-center justify-between font-mono-num">
+                    <span class="font-bold text-white" x-text="c.symbol"></span>
+                    <span class="text-slate-400" x-text="fmtPrice(c.mark_price)"></span>
+                  </button>
                 </template>
               </div>
+            </div>
+            <div class="lg:col-span-2">
+              <label class="text-[10px] text-slate-400 block mb-1">指定目标价 (USD)</label>
+              <input type="number" step="any" x-model="simTool.customPrice" placeholder="如 23.5" class="input-dark font-mono-num py-1.5 text-xs" />
+            </div>
+            <div class="lg:col-span-5 grid grid-cols-7 gap-1">
+              <button @click="bumpSimPrice(-10)" class="btn-danger text-[11px] py-1.5 px-1">-10%</button>
+              <button @click="bumpSimPrice(-2)" class="btn-danger text-[11px] py-1.5 px-1">-2%</button>
+              <button @click="bumpSimPrice(-0.5)" class="btn-ghost text-[11px] py-1.5 px-1 text-rose-300">-0.5%</button>
+              <button @click="bumpSimPrice(0.5)" class="btn-ghost text-[11px] py-1.5 px-1 text-emerald-300">+0.5%</button>
+              <button @click="bumpSimPrice(2)" class="btn-ghost text-[11px] py-1.5 px-1 text-emerald-300 border-emerald-500/30">+2%</button>
+              <button @click="bumpSimPrice(2.2)" class="btn-ghost text-[11px] py-1.5 px-1 text-emerald-300 border-emerald-500/30">+2.2%</button>
+              <button @click="bumpSimPrice(5)" class="btn-ghost text-[11px] py-1.5 px-1 text-emerald-300 border-emerald-500/30">+5%</button>
+            </div>
+            <div class="lg:col-span-3 flex gap-1.5">
+              <button @click="applyCustomSimPrice()" class="btn-primary flex-1 text-xs py-1.5">设定模拟价</button>
+              <button @click="clearSimPrice(simTool.symbol)" class="btn-ghost text-xs py-1.5">恢复实价</button>
             </div>
           </div>
         </div>

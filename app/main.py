@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -70,9 +71,21 @@ def create_app(
     app.include_router(orders.router)
     app.include_router(settings_api.router)
 
+    def _compute_asset_version() -> str:
+        h = hashlib.md5()
+        for fname in ("app.js", "style.css"):
+            fpath = WEB_DIR / "static" / fname
+            if fpath.exists():
+                h.update(fpath.read_bytes())
+        return h.hexdigest()[:10]
+
+    asset_v = _compute_asset_version()
+
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request):
-        return templates.TemplateResponse(request, "index.html")
+        resp = templates.TemplateResponse(request, "index.html", {"asset_v": asset_v})
+        resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        return resp
 
     return app
 

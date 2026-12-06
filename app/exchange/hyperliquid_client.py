@@ -218,6 +218,8 @@ class HyperliquidExchangeClient(ExchangeClient):
             return f"账户可用保证金不足｜原文: {msg}"
         if "minimum value" in low:
             return f"下单金额低于 Hyperliquid 最低限额($10)｜原文: {msg}"
+        if "could not immediately match" in low:
+            return f"市价单(IOC)未能匹配到盘口对手单（通常是盘口价差大于最大滑点，尤其测试网 HYPE 等币种点差可达 5%~10%，建议调大滑点或用 BTC/ETH 测试）｜原文: {msg}"
         if "invalid price" in low or "tick" in low:
             return f"委托价格精度不符合交易所要求｜原文: {msg}"
         return msg
@@ -274,8 +276,26 @@ class HyperliquidExchangeClient(ExchangeClient):
         if sz <= 0:
             return OrderResult(cloid=cloid, status="FAILED", error_message="下单数量过小，截断后为 0")
 
-        slip = slippage_pct / 100.0
-        limit_px = round_price_hl(mid * (1.0 + slip) if is_buy else mid * (1.0 - slip), meta.sz_decimals)
+        # Use real top-of-book (best_ask for BUY / best_bid for SELL) for accurate IOC pricing
+        base_px = mid
+        try:
+            book = await asyncio.to_thread(self._info.l2_snapshot, sym)
+            levels = book.get("levels", [[], []]) if isinstance(book, dict) else [[], []]
+            best_bid = float(levels[0][0]["px"]) if levels and levels[0] else None
+            best_ask = float(levels[1][0]["px"]) if len(levels) > 1 and levels[1] else None
+            if is_buy and best_ask and best_ask > 0:
+                spread_from_mid = (best_ask - mid) / mid
+                if self.mode == "TESTNET" or spread_from_mid <= max(slippage_pct / 100.0, 0.02):
+                    base_px = best_ask
+            elif (not is_buy) and best_bid and best_bid > 0:
+                spread_from_mid = (mid - best_bid) / mid
+                if self.mode == "TESTNET" or spread_from_mid <= max(slippage_pct / 100.0, 0.02):
+                    base_px = best_bid
+        except Exception as exc:
+            logger.debug("l2_snapshot fallback to mid for %s: %s", sym, exc)
+
+        eff_slip = max(slippage_pct, 1.5) / 100.0 if self.mode == "TESTNET" else (slippage_pct / 100.0)
+        limit_px = round_price_hl(base_px * (1.0 + eff_slip) if is_buy else base_px * (1.0 - eff_slip), meta.sz_decimals)
         hl_cloid = Cloid.from_str(cloid)
         order_type = {"limit": {"tif": "Ioc"}}
 

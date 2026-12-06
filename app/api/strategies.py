@@ -196,6 +196,15 @@ async def roll_strategy(strategy_id: int, engine: TradingEngine = Depends(get_en
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@router.post("/{strategy_id}/reopen", response_model=StrategyOut, dependencies=[Depends(require_auth)])
+async def force_reopen_strategy(strategy_id: int, engine: TradingEngine = Depends(get_engine)):
+    try:
+        st = await engine.force_reopen_strategy(strategy_id)
+        return _serialize_strategy(st, engine)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @router.get("/{strategy_id}/cycles", response_model=list[RollCycleOut])
 async def get_strategy_cycles(strategy_id: int, db: Session = Depends(get_db)):
     rows = db.scalars(

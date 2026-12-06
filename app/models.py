@@ -50,17 +50,28 @@ class Strategy(Base):
     max_drawdown_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 0 = disabled
     reversal_stop_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 0 = disabled; e.g. 20.0 = 20% trend reversal
     on_stop_loss: Mapped[str] = mapped_column(String(24), nullable=False, default="STOP")  # STOP | COOLDOWN_REOPEN
-    cooldown_sec: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    cooldown_sec: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
+
+    # Smart re-entry after stop-loss
+    reentry_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="REBOUND")  # REBOUND | CANDLE | HYBRID | BREAKOUT | TIMER
+    reentry_rebound_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.8)
+    reentry_candle_interval: Mapped[str] = mapped_column(String(8), nullable=False, default="5m")
+    reentry_confirm_candles: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    reentry_require_ema: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    max_consecutive_losses: Mapped[int] = mapped_column(Integer, nullable=False, default=3)  # 0 = unlimited
 
     # Live runtime state
     trading_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="PAPER")  # PAPER | TESTNET | MAINNET
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="IDLE", index=True)
     current_roll_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    consecutive_losses: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     entry_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     roll_anchor_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     position_size: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     peak_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     strategy_peak_price: Mapped[float | None] = mapped_column(Float, nullable=True)  # lifetime favorable extreme for reversal stop
+    last_stop_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reentry_extreme_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     peak_equity: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     total_realized_pnl: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     total_fees: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)

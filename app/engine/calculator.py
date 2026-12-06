@@ -178,6 +178,85 @@ def calc_trailing_stop_price(
     return round_price_hl(peak_price * (1.0 + trailing_stop_pct / 100.0), sz_decimals)
 
 
+def calc_ema(values: list[float], period: int = 7) -> float | None:
+    if not values or period <= 0:
+        return None
+    if len(values) < period:
+        return sum(values) / len(values)
+    k = 2.0 / (period + 1)
+    ema = sum(values[:period]) / period
+    for v in values[period:]:
+        ema = v * k + ema * (1.0 - k)
+    return ema
+
+
+def evaluate_candle_stabilization(
+    side: str,
+    candles: list,
+    current_price: float,
+    confirm_candles: int = 2,
+    require_ema: bool = True,
+    interval: str = "5m",
+) -> dict:
+    """
+    Evaluate whether recent Hyperliquid OHLC candles show trend stabilization in `side` direction.
+    - Counts consecutive favorable candles (green for LONG, red for SHORT) from the most recent candles.
+    - Checks higher-low (LONG) / lower-high (SHORT) structure on the latest candle.
+    - Optionally checks current_price vs EMA7.
+    """
+    req = max(1, confirm_candles)
+    if not candles:
+        return {
+            "ready": False,
+            "favorable_streak": 0,
+            "required_streak": req,
+            "ema7": None,
+            "ema_ok": not require_ema,
+            "summary": f"{interval} K线加载中...",
+        }
+
+    closes = [float(c.close) for c in candles]
+    ema7 = calc_ema(closes, period=7)
+
+    # Evaluate most recent candles (including forming candle if clearly favorable, or last closed)
+    streak = 0
+    for c in reversed(candles[-max(req + 1, 5):]):
+        is_fav = (float(c.close) >= float(c.open)) if side == "LONG" else (float(c.close) <= float(c.open))
+        if is_fav:
+            streak += 1
+        else:
+            break
+
+    # Structure check: latest candle must not be making a steep new adverse extreme vs previous candle
+    structure_ok = True
+    if len(candles) >= 2:
+        prev_c, last_c = candles[-2], candles[-1]
+        if side == "LONG" and float(last_c.low) < float(prev_c.low) * 0.998:
+            structure_ok = False
+        elif side == "SHORT" and float(last_c.high) > float(prev_c.high) * 1.002:
+            structure_ok = False
+
+    if not require_ema or ema7 is None:
+        ema_ok = True
+    else:
+        ema_ok = (current_price >= ema7) if side == "LONG" else (current_price <= ema7)
+
+    ready = (streak >= req) and structure_ok and ema_ok
+    candle_dir_label = "阳线" if side == "LONG" else "阴线"
+    ema_txt = f" · EMA7 ${ema7:.4g}{'✓' if ema_ok else '✗'}" if (require_ema and ema7 is not None) else ""
+    struct_txt = "" if structure_ok else " · 破前低/高"
+    summary = f"{interval} K线 {min(streak, req)}/{req} {candle_dir_label}{ema_txt}{struct_txt}"
+    return {
+        "ready": ready,
+        "favorable_streak": streak,
+        "required_streak": req,
+        "ema7": round(ema7, 6) if ema7 is not None else None,
+        "ema_ok": ema_ok,
+        "structure_ok": structure_ok,
+        "summary": summary,
+    }
+
+
 @dataclass
 class PreviewRound:
     round_no: int

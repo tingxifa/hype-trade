@@ -63,6 +63,15 @@ def init_db(target_engine=None) -> None:
                     ("on_take_profit", "VARCHAR(16) NOT NULL DEFAULT 'PAUSE'"),
                     ("reversal_stop_pct", "FLOAT NOT NULL DEFAULT 0.0"),
                     ("strategy_peak_price", "FLOAT"),
+                    ("reentry_mode", "VARCHAR(20) NOT NULL DEFAULT 'REBOUND'"),
+                    ("reentry_rebound_pct", "FLOAT NOT NULL DEFAULT 0.8"),
+                    ("reentry_candle_interval", "VARCHAR(8) NOT NULL DEFAULT '5m'"),
+                    ("reentry_confirm_candles", "INTEGER NOT NULL DEFAULT 2"),
+                    ("reentry_require_ema", "BOOLEAN NOT NULL DEFAULT 1"),
+                    ("max_consecutive_losses", "INTEGER NOT NULL DEFAULT 3"),
+                    ("consecutive_losses", "INTEGER NOT NULL DEFAULT 0"),
+                    ("last_stop_price", "FLOAT"),
+                    ("reentry_extreme_price", "FLOAT"),
                 ]
                 for col_name, col_def in migrations:
                     if col_name not in st_cols:

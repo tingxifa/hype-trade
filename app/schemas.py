@@ -15,6 +15,8 @@ StopLossType = Literal["NONE", "ROE_PCT", "PRICE_PCT"]
 StopLossRefType = Literal["ANCHOR", "ENTRY"]
 OnStopLossType = Literal["STOP", "COOLDOWN_REOPEN"]
 OnTakeProfitType = Literal["PAUSE", "STOP"]
+ReentryModeType = Literal["REBOUND", "CANDLE", "HYBRID", "BREAKOUT", "TIMER"]
+CandleIntervalType = Literal["1m", "3m", "5m", "15m", "1h"]
 TradingModeType = Literal["PAPER", "TESTNET", "MAINNET"]
 
 
@@ -52,7 +54,13 @@ class StrategyBase(BaseModel):
     max_drawdown_pct: float = Field(0.0, ge=0.0, le=99.0)
     reversal_stop_pct: float = Field(0.0, ge=0.0, le=99.0)
     on_stop_loss: OnStopLossType = "STOP"
-    cooldown_sec: int = Field(60, ge=5, le=86400)
+    cooldown_sec: int = Field(30, ge=0, le=86400)
+    reentry_mode: ReentryModeType = "REBOUND"
+    reentry_rebound_pct: float = Field(0.8, ge=0.05, le=50.0)
+    reentry_candle_interval: CandleIntervalType = "5m"
+    reentry_confirm_candles: int = Field(2, ge=1, le=5)
+    reentry_require_ema: bool = True
+    max_consecutive_losses: int = Field(3, ge=0, le=50)
 
     @field_validator("symbol")
     @classmethod
@@ -92,7 +100,13 @@ class StrategyUpdate(BaseModel):
     max_drawdown_pct: float | None = Field(None, ge=0.0, le=99.0)
     reversal_stop_pct: float | None = Field(None, ge=0.0, le=99.0)
     on_stop_loss: OnStopLossType | None = None
-    cooldown_sec: int | None = Field(None, ge=5, le=86400)
+    cooldown_sec: int | None = Field(None, ge=0, le=86400)
+    reentry_mode: ReentryModeType | None = None
+    reentry_rebound_pct: float | None = Field(None, ge=0.05, le=50.0)
+    reentry_candle_interval: CandleIntervalType | None = None
+    reentry_confirm_candles: int | None = Field(None, ge=1, le=5)
+    reentry_require_ema: bool | None = None
+    max_consecutive_losses: int | None = Field(None, ge=0, le=50)
 
 
 class StrategyLiveMetrics(BaseModel):
@@ -111,6 +125,10 @@ class StrategyLiveMetrics(BaseModel):
     est_liq_price: float | None = None
     roll_progress_pct: float = 0.0
     stop_loss_progress_pct: float = 0.0
+    reentry_trigger_price: float | None = None
+    reentry_progress_pct: float = 0.0
+    reentry_status_text: str = ""
+    reentry_candle_summary: str = ""
     total_equity: float = 0.0
     notional_value: float = 0.0
 
@@ -122,11 +140,14 @@ class StrategyOut(StrategyBase):
     locked_profit: float
     status: str
     current_roll_count: int
+    consecutive_losses: int
     entry_price: float | None
     roll_anchor_price: float | None
     position_size: float
     peak_price: float | None
     strategy_peak_price: float | None
+    last_stop_price: float | None
+    reentry_extreme_price: float | None
     peak_equity: float
     total_realized_pnl: float
     total_fees: float

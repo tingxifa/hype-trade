@@ -13,6 +13,16 @@ class CoinMeta:
 
 
 @dataclass
+class Candle:
+    timestamp_ms: int
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float = 0.0
+
+
+@dataclass
 class PositionInfo:
     symbol: str
     side: str  # LONG | SHORT
@@ -67,6 +77,9 @@ class ExchangeClient(ABC):
     async def get_mid_price(self, symbol: str) -> float | None:
         mids = await self.get_all_mids()
         return mids.get(symbol.upper())
+
+    async def get_candles(self, symbol: str, interval: str = "5m", limit: int = 25) -> list[Candle]:
+        return []
 
     @abstractmethod
     async def get_account_state(self) -> AccountState:

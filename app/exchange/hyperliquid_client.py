@@ -12,7 +12,7 @@ from hyperliquid.utils import constants
 from hyperliquid.utils.types import Cloid
 
 from app.engine.calculator import DEFAULT_MAKER_FEE_RATE, DEFAULT_TAKER_FEE_RATE, round_price_hl, round_size_hl
-from app.exchange.base import AccountState, CoinMeta, ExchangeClient, OrderResult, PositionInfo
+from app.exchange.base import AccountState, Candle, CoinMeta, ExchangeClient, OrderResult, PositionInfo
 from app.exchange.ws_feed import HyperliquidWSFeed
 
 logger = logging.getLogger(__name__)
@@ -37,6 +37,7 @@ class HyperliquidExchangeClient(ExchangeClient):
         self._last_mids_fetch: float = 0.0
         self._last_acct_fetch: float = 0.0
         self._cached_acct: AccountState | None = None
+        self._candle_cache: dict[tuple[str, str], tuple[float, list[Candle]]] = {}
         self._ws_feed: HyperliquidWSFeed | None = None
 
     def _ensure_clients(self) -> None:
@@ -112,6 +113,38 @@ class HyperliquidExchangeClient(ExchangeClient):
         self._mids = parsed
         self._last_mids_fetch = now
         return dict(self._mids)
+
+    async def get_candles(self, symbol: str, interval: str = "5m", limit: int = 25) -> list[Candle]:
+        sym = symbol.upper()
+        key = (sym, interval)
+        now = time.monotonic()
+        cached = self._candle_cache.get(key)
+        if cached and now - cached[0] < 10.0:
+            return cached[1][-limit:]
+        interval_ms_map = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000}
+        step_ms = interval_ms_map.get(interval, 300_000)
+        end_ms = int(time.time() * 1000)
+        start_ms = end_ms - step_ms * max(limit + 2, 20)
+        try:
+            await asyncio.to_thread(self._ensure_clients)
+            raw = await asyncio.to_thread(self._info.candles_snapshot, sym, interval, start_ms, end_ms)
+            candles = [
+                Candle(
+                    timestamp_ms=int(c["t"]),
+                    open=float(c["o"]),
+                    high=float(c["h"]),
+                    low=float(c["l"]),
+                    close=float(c["c"]),
+                    volume=float(c.get("v", 0.0)),
+                )
+                for c in (raw or [])
+                if isinstance(c, dict) and "o" in c and "c" in c
+            ]
+            self._candle_cache[key] = (now, candles)
+            return candles[-limit:]
+        except Exception as exc:
+            logger.debug("Hyperliquid candle fetch failed for %s %s: %s", sym, interval, exc)
+            return cached[1][-limit:] if cached else []
 
     async def get_account_state(self, force: bool = False) -> AccountState:
         now = time.monotonic()

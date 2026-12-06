@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database import Base, create_db_engine
 from app.engine.trading_engine import TradingEngine
+from app.exchange.base import Candle
 from app.exchange.paper import PaperExchangeClient
 from app.models import OrderRecord, RollCycle, Strategy, utcnow
 
@@ -236,6 +237,7 @@ async def test_stop_loss_roe_and_price_and_cooldown(env):
         stop_loss_type="ROE_PCT",
         stop_loss_pct=10.0,
         on_stop_loss="COOLDOWN_REOPEN",
+        reentry_mode="TIMER",
         cooldown_sec=30,
     )
     await engine.start_strategy(sid)
@@ -448,3 +450,130 @@ async def test_paper_equity_conservation_across_addon_and_restart(env):
     assert final_summary["unrealized_pnl"] == pytest.approx(0.0, abs=0.01)
     assert final_summary["total_margin_used"] == pytest.approx(0.0, abs=0.01)
     assert final_summary["account_equity"] == pytest.approx(10000.0 + final_summary["total_realized_pnl"], abs=0.05)
+
+
+@pytest.mark.asyncio
+async def test_smart_reentry_rebound_anti_falling_knife_and_circuit_breaker(env):
+    """REBOUND waits out falling knife, reopens on rebound, and triggers circuit breaker on consecutive losses."""
+    sf, paper, engine = env
+    sid = _create_strategy(
+        sf,
+        leverage=5,
+        stop_loss_type="PRICE_PCT",
+        stop_loss_pct=2.0,
+        on_stop_loss="COOLDOWN_REOPEN",
+        reentry_mode="REBOUND",
+        reentry_rebound_pct=0.8,
+        cooldown_sec=0,
+        max_consecutive_losses=2,
+    )
+    await engine.start_strategy(sid)
+
+    # Loss #1: price drops -2.25% to 19.55 -> stops out & enters stabilization watch
+    paper.set_price_override("HYPE", 19.55)
+    await engine.tick()
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "COOLDOWN"
+        assert st.consecutive_losses == 1
+        assert st.last_stop_price == pytest.approx(19.55, rel=1e-2)
+
+    # Falling knife: price keeps crashing 19.00 -> 18.50 -> MUST NOT reopen!
+    for px in (19.00, 18.50):
+        paper.set_price_override("HYPE", px)
+        await engine.tick()
+        with sf() as db:
+            st = db.get(Strategy, sid)
+            assert st.status == "COOLDOWN"
+            assert st.reentry_extreme_price == pytest.approx(px)
+
+    # Rebound +0.9% from 18.50 -> 18.67 -> confirms stabilization & reopens!
+    paper.set_price_override("HYPE", 18.67)
+    await engine.tick()
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "HOLDING"
+        assert st.entry_price == pytest.approx(18.67, rel=1e-2)
+
+    # Loss #2: drops -2.5% to 18.20 -> hits max_consecutive_losses=2 -> PERMANENT STOP!
+    paper.set_price_override("HYPE", 18.20)
+    await engine.tick()
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.consecutive_losses == 2
+        assert st.status == "STOPPED"
+
+
+@pytest.mark.asyncio
+async def test_smart_reentry_candle_hybrid_and_breakout(env):
+    """Tests real OHLC candle + EMA7 stabilization and fake-breakdown BREAKOUT reclaim."""
+    sf, paper, engine = env
+    # Case 1: HYBRID (rebound + 2 green candles above EMA7)
+    sid1 = _create_strategy(
+        sf,
+        leverage=5,
+        stop_loss_type="PRICE_PCT",
+        stop_loss_pct=2.0,
+        on_stop_loss="COOLDOWN_REOPEN",
+        reentry_mode="HYBRID",
+        reentry_rebound_pct=0.5,
+        reentry_candle_interval="5m",
+        reentry_confirm_candles=2,
+        reentry_require_ema=True,
+        cooldown_sec=0,
+    )
+    await engine.start_strategy(sid1)
+    paper.set_price_override("HYPE", 19.50)
+    await engine.tick()
+
+    # Bearish red candles even though price rebounds slightly -> MUST STAY IN COOLDOWN
+    red_candles = [
+        Candle(1, 20.2, 20.3, 19.9, 20.0),
+        Candle(2, 20.0, 20.0, 19.6, 19.7),
+        Candle(3, 19.7, 19.7, 19.4, 19.5),
+    ]
+    paper.set_candles_override("HYPE", red_candles)
+    paper.set_price_override("HYPE", 19.65)  # +0.77% rebound, but candles are red
+    await engine.tick()
+    with sf() as db:
+        assert db.get(Strategy, sid1).status == "COOLDOWN"
+
+    # Now 2 consecutive green candles closing above EMA7 -> triggers HYBRID reopen!
+    green_candles = [
+        Candle(1, 20.0, 20.0, 19.5, 19.6),
+        Candle(2, 19.6, 19.6, 19.4, 19.45),
+        Candle(3, 19.45, 19.65, 19.44, 19.62),  # green #1
+        Candle(4, 19.62, 19.85, 19.60, 19.82),  # green #2 above EMA7
+    ]
+    paper.set_candles_override("HYPE", green_candles)
+    paper.set_price_override("HYPE", 19.85)
+    await engine.tick()
+    with sf() as db:
+        assert db.get(Strategy, sid1).status == "HOLDING"
+
+    await engine.manual_close_strategy(sid1)
+
+    # Case 2: BREAKOUT reclaim of stop-loss price
+    paper.set_price_override("HYPE", 20.0)
+    sid2 = _create_strategy(
+        sf,
+        leverage=5,
+        stop_loss_type="PRICE_PCT",
+        stop_loss_pct=2.0,
+        on_stop_loss="COOLDOWN_REOPEN",
+        reentry_mode="BREAKOUT",
+        reentry_rebound_pct=0.5,
+        cooldown_sec=0,
+    )
+    await engine.start_strategy(sid2)
+    paper.set_price_override("HYPE", 19.50)  # stop-loss at ~19.50
+    await engine.tick()
+    paper.set_price_override("HYPE", 19.20)  # still below stop price
+    await engine.tick()
+    with sf() as db:
+        assert db.get(Strategy, sid2).status == "COOLDOWN"
+
+    paper.set_price_override("HYPE", 19.65)  # reclaimed +0.77% above 19.50 -> reopens!
+    await engine.tick()
+    with sf() as db:
+        assert db.get(Strategy, sid2).status == "HOLDING"

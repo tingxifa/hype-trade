@@ -23,7 +23,9 @@ from app.engine.calculator import (
     calc_stop_loss_price,
     calc_trailing_stop_price,
     calc_unrealized_pnl,
+    evaluate_candle_stabilization,
     get_fee_rate,
+    round_price_hl,
     round_size_hl,
 )
 from app.engine.notifier import WebhookNotifier
@@ -67,6 +69,7 @@ class TradingEngine:
         self._last_account_state: AccountState | None = None
         self._closing_reasons: dict[int, str] = {}  # strategy_id -> reason while CLOSING
         self._pending_add_info: dict[int, tuple[float, float]] = {}  # strategy_id -> (add_margin, kept_profit)
+        self._reentry_candle_eval: dict[int, dict] = {}  # strategy_id -> latest candle stabilization status
         self._active_db: Session | None = None
 
         self.trading_mode: str = env_settings.trading_mode.upper()
@@ -555,6 +558,8 @@ class TradingEngine:
 
                 st.last_error = None
                 st.cooldown_until = None
+                st.reentry_extreme_price = None
+                self._reentry_candle_eval.pop(st.id, None)
                 if st.position_size > 0 and st.entry_price:
                     st.status = "HOLDING"
                     self._log_event(st.id, "INFO", "STRATEGY_RESUME", f"策略「{st.name}」恢复持仓监控")
@@ -565,6 +570,10 @@ class TradingEngine:
                         if st.peak_equity <= 0:
                             st.peak_equity = st.current_margin + st.locked_profit
                         st.strategy_peak_price = None
+                        st.consecutive_losses = 0
+                        st.last_stop_price = None
+                    elif st.status == "PAUSED":
+                        st.consecutive_losses = 0
                     st.status = "OPENING"
                     st.active_order_cloid = None
                     self._log_event(
@@ -635,6 +644,27 @@ class TradingEngine:
                 db.commit()
                 db.refresh(st)
                 return st
+
+    async def force_reopen_strategy(self, strategy_id: int) -> Strategy:
+        """Manually skip stabilization wait in COOLDOWN and immediately reopen."""
+        async with self._lock:
+            with self._db_scope() as db:
+                st = db.get(Strategy, strategy_id)
+                if not st:
+                    raise ValueError("策略不存在")
+                if st.status != "COOLDOWN":
+                    raise ValueError("仅处于企稳观察中的策略可立即重开")
+                if st.current_margin * st.leverage < 10.0:
+                    raise ValueError(f"剩余本金 ${st.current_margin:.2f} × {st.leverage}x 低于最低下单额 $10")
+                st.cooldown_until = None
+                st.reentry_extreme_price = None
+                self._reentry_candle_eval.pop(st.id, None)
+                st.status = "OPENING"
+                self._log_event(st.id, "INFO", "MANUAL_REOPEN", f"管理员跳过企稳等待，手动触发重开（本金 ${st.current_margin:.2f}）")
+                db.commit()
+        await self.tick()
+        with self.session_factory() as db:
+            return db.get(Strategy, strategy_id)  # type: ignore
 
     async def emergency_stop_all(self) -> dict[str, Any]:
         closed = 0
@@ -740,21 +770,7 @@ class TradingEngine:
                     return
 
         if st.status == "COOLDOWN":
-            now = utcnow()
-            cd = st.cooldown_until
-            if cd is not None:
-                if cd.tzinfo is None:
-                    cd = cd.replace(tzinfo=timezone.utc)
-                if now < cd:
-                    return
-            st.cooldown_until = None
-            if st.current_margin * st.leverage < 10.0:
-                st.status = "STOPPED"
-                self._log_event(st.id, "WARN", "COOLDOWN_ABORT", "冷却结束但剩余本金不足最低下单额($10)，策略停止")
-                return
-            st.status = "OPENING"
-            self._log_event(st.id, "INFO", "COOLDOWN_DONE", f"冷却结束，重新开仓（本金 ${st.current_margin:.2f}）")
-            await self._handle_opening(db, st, price)
+            await self._handle_waiting_reentry(db, st, price)
             return
 
         if st.status == "OPENING":
@@ -767,6 +783,96 @@ class TradingEngine:
             await self._handle_rolling_add(db, st, price)
         elif st.status == "CLOSING":
             await self._handle_closing(db, st, force_market=True)
+
+    async def _handle_waiting_reentry(self, db: Session, st: Strategy, price: float) -> None:
+        """Smart post-stop-loss stabilization monitor (anti-falling-knife re-entry)."""
+        # 1. Always track post-stop extreme price (lowest for LONG, highest for SHORT)
+        if st.reentry_extreme_price is None:
+            st.reentry_extreme_price = price
+        elif st.side == "LONG" and price < st.reentry_extreme_price:
+            st.reentry_extreme_price = price
+        elif st.side == "SHORT" and price > st.reentry_extreme_price:
+            st.reentry_extreme_price = price
+
+        # 2. Fetch & evaluate real Hyperliquid candles if CANDLE or HYBRID mode
+        mode = (st.reentry_mode or "REBOUND").upper()
+        candle_eval: dict | None = None
+        if mode in ("CANDLE", "HYBRID"):
+            candles = await self.client.get_candles(st.symbol, st.reentry_candle_interval or "5m", limit=20)
+            candle_eval = evaluate_candle_stabilization(
+                side=st.side,
+                candles=candles,
+                current_price=price,
+                confirm_candles=st.reentry_confirm_candles or 2,
+                require_ema=bool(st.reentry_require_ema),
+                interval=st.reentry_candle_interval or "5m",
+            )
+            self._reentry_candle_eval[st.id] = candle_eval
+
+        # 3. Respect minimum cool-down floor (filters 1-second wick noise)
+        now = utcnow()
+        cd = st.cooldown_until
+        if cd is not None:
+            if cd.tzinfo is None:
+                cd = cd.replace(tzinfo=timezone.utc)
+            if now < cd:
+                return
+
+        # 4. Evaluate stabilization signal
+        ready = False
+        reason_desc = ""
+        rebound_pct = calc_favorable_price_change_pct(st.side, st.reentry_extreme_price, price)
+
+        if mode == "TIMER":
+            ready = True
+            reason_desc = f"定时冷静期结束 ({st.cooldown_sec}s)"
+        elif mode == "REBOUND":
+            if rebound_pct >= st.reentry_rebound_pct:
+                ready = True
+                reason_desc = (
+                    f"止跌反弹企稳：极值 ${st.reentry_extreme_price:.4f} → 现价 ${price:.4f} "
+                    f"(反弹 +{rebound_pct:.2f}% >= +{st.reentry_rebound_pct:.2f}%)"
+                )
+        elif mode == "BREAKOUT":
+            ref_px = st.last_stop_price or st.reentry_extreme_price
+            brk_pct = calc_favorable_price_change_pct(st.side, ref_px, price)
+            if brk_pct >= st.reentry_rebound_pct:
+                ready = True
+                reason_desc = (
+                    f"假跌破收回确认：止损价 ${ref_px:.4f} → 现价 ${price:.4f} "
+                    f"(收回 +{brk_pct:.2f}% >= +{st.reentry_rebound_pct:.2f}%)"
+                )
+        elif mode == "CANDLE":
+            if candle_eval and candle_eval.get("ready"):
+                ready = True
+                reason_desc = f"K线企稳确认 ({candle_eval.get('summary')})"
+        elif mode == "HYBRID":
+            if rebound_pct >= st.reentry_rebound_pct and candle_eval and candle_eval.get("ready"):
+                ready = True
+                reason_desc = (
+                    f"双重企稳确认：极值反弹 +{rebound_pct:.2f}% 且 {candle_eval.get('summary')}"
+                )
+
+        if not ready:
+            return
+
+        if st.current_margin * st.leverage < 10.0:
+            st.status = "STOPPED"
+            st.cooldown_until = None
+            self._log_event(st.id, "WARN", "REENTRY_ABORT", "企稳信号已出现但剩余本金不足最低下单额($10)，策略停止")
+            return
+
+        st.cooldown_until = None
+        st.reentry_extreme_price = None
+        self._reentry_candle_eval.pop(st.id, None)
+        st.status = "OPENING"
+        self._log_event(
+            st.id,
+            "INFO",
+            "REENTRY_TRIGGERED",
+            f"企稳重开触发 [{mode}]：{reason_desc} | 本金 ${st.current_margin:.2f}",
+        )
+        await self._handle_opening(db, st, price)
 
     # ------------------------------------------------------------------
     # State Handlers
@@ -1281,6 +1387,8 @@ class TradingEngine:
         st.total_realized_pnl += net_after_close
         st.total_fees += close_fee
         st.current_roll_count += 1
+        if net_after_close > 0:
+            st.consecutive_losses = 0
         st.position_size = 0.0
         st.entry_price = None
         st.roll_anchor_price = None
@@ -1427,6 +1535,7 @@ class TradingEngine:
         st.total_fees += res.fee
         st.total_realized_pnl -= res.fee
         st.current_roll_count += 1
+        st.consecutive_losses = 0
         st.active_order_cloid = None
         st.status = "HOLDING"
 
@@ -1509,6 +1618,12 @@ class TradingEngine:
             st.current_margin = max(0.0, st.current_margin + net_after_close)
         if reason in ("STOP_LOSS", "TRAILING_STOP", "MAX_DRAWDOWN", "REVERSAL_STOP", "LIQUIDATION"):
             st.current_roll_count += 1
+        if reason == "STOP_LOSS":
+            if gross_pnl <= 0:
+                st.consecutive_losses += 1
+            else:
+                # Profit-locking anchor/trailing stop is a winning exit, reset loss streak
+                st.consecutive_losses = 0
         st.position_size = 0.0
         st.entry_price = None
         st.roll_anchor_price = None
@@ -1548,8 +1663,19 @@ class TradingEngine:
             await self._notify("ROLL", f"策略「{st.name}」达成止盈目标", msg)
 
         max_rolls_reached = st.max_rolls > 0 and st.current_roll_count >= st.max_rolls
+        loss_breaker_hit = (
+            reason == "STOP_LOSS"
+            and st.max_consecutive_losses > 0
+            and st.consecutive_losses >= st.max_consecutive_losses
+        )
+
         if reason == "TAKE_PROFIT":
             st.status = "PAUSED" if st.on_take_profit == "PAUSE" else "STOPPED"
+        elif loss_breaker_hit:
+            st.status = "STOPPED"
+            cb_msg = f"触发连续止损熔断：已连续亏损止损 {st.consecutive_losses}/{st.max_consecutive_losses} 次，策略自动停止保护本金 (${st.current_margin:.2f})"
+            self._log_event(st.id, "ERROR", "LOSS_CIRCUIT_BREAKER", cb_msg)
+            await self._notify("STOP_LOSS", f"策略「{st.name}」触发连亏熔断停止", cb_msg)
         elif (
             reason == "STOP_LOSS"
             and st.on_stop_loss == "COOLDOWN_REOPEN"
@@ -1557,12 +1683,22 @@ class TradingEngine:
             and st.current_margin * st.leverage >= 10.0
         ):
             st.status = "COOLDOWN"
-            st.cooldown_until = utcnow() + timedelta(seconds=st.cooldown_sec)
+            st.last_stop_price = fill_px
+            st.reentry_extreme_price = fill_px
+            st.cooldown_until = utcnow() + timedelta(seconds=max(0, st.cooldown_sec))
+            mode_names = {
+                "REBOUND": f"止跌反弹 +{st.reentry_rebound_pct}%",
+                "CANDLE": f"{st.reentry_candle_interval} K线企稳 ({st.reentry_confirm_candles}根)",
+                "HYBRID": f"反弹+{st.reentry_rebound_pct}% & {st.reentry_candle_interval} K线双确认",
+                "BREAKOUT": f"收回止损价 +{st.reentry_rebound_pct}%",
+                "TIMER": f"定时冷却 {st.cooldown_sec}s",
+            }
+            mode_desc = mode_names.get((st.reentry_mode or "REBOUND").upper(), st.reentry_mode)
             self._log_event(
                 st.id,
                 "INFO",
-                "COOLDOWN_ENTER",
-                f"第 {st.current_roll_count} 轮止损完成，进入冷却期 {st.cooldown_sec} 秒，冷却结束后将用剩余本金 ${st.current_margin:.2f} 开启第 {st.current_roll_count + 1} 轮",
+                "REENTRY_WAIT_ENTER",
+                f"第 {st.current_roll_count} 轮止损平仓 @ ${fill_px:.4f}，进入智能企稳观察 [{mode_desc}]（冷静期 {st.cooldown_sec}s，连亏 {st.consecutive_losses}/{st.max_consecutive_losses or '∞'}）",
             )
         else:
             st.status = "STOPPED"
@@ -1583,10 +1719,64 @@ class TradingEngine:
                 total_eq = st.current_margin + st.locked_profit
                 total_pnl = total_eq - st.initial_margin
             total_roi = (total_pnl / st.initial_margin * 100.0) if st.initial_margin > 0 else 0.0
+            rev_px = calc_trailing_stop_price(st.side, st.strategy_peak_price, st.reversal_stop_pct, sz_dec)
+
+            # Live smart re-entry stabilization telemetry when in COOLDOWN
+            re_trig_px: float | None = None
+            re_prog: float = 0.0
+            re_text: str = ""
+            re_candle_sum: str = ""
+            if st.status == "COOLDOWN" and cur_px:
+                mode = (st.reentry_mode or "REBOUND").upper()
+                direction = 1.0 if st.side == "LONG" else -1.0
+                extreme = st.reentry_extreme_price or cur_px
+                stop_px = st.last_stop_price or extreme
+
+                cd_rem = 0
+                if st.cooldown_until is not None:
+                    cd = st.cooldown_until if st.cooldown_until.tzinfo else st.cooldown_until.replace(tzinfo=timezone.utc)
+                    cd_rem = max(0, int((cd - utcnow()).total_seconds()))
+
+                ce = self._reentry_candle_eval.get(st.id)
+                if ce:
+                    re_candle_sum = ce.get("summary", "")
+
+                if mode in ("REBOUND", "HYBRID"):
+                    re_trig_px = round_price_hl(extreme * (1.0 + direction * (st.reentry_rebound_pct / 100.0)), sz_dec)
+                    reb = calc_favorable_price_change_pct(st.side, extreme, cur_px)
+                    re_prog = max(0.0, min(100.0, (reb / max(st.reentry_rebound_pct, 0.01)) * 100.0))
+                    if cd_rem > 0:
+                        re_text = f"冷静观察期剩余 {cd_rem}s · 反弹 +{max(0.0, reb):.2f}%/{st.reentry_rebound_pct}%"
+                    elif reb <= 0.01:
+                        re_text = f"{'仍在探底中' if st.side == 'LONG' else '仍在冲顶中'}，极值实时更新，暂不接飞刀"
+                    else:
+                        re_text = f"已反弹 +{reb:.2f}% / 目标 +{st.reentry_rebound_pct}%"
+                elif mode == "BREAKOUT":
+                    re_trig_px = round_price_hl(stop_px * (1.0 + direction * (st.reentry_rebound_pct / 100.0)), sz_dec)
+                    dist_total = abs(re_trig_px - extreme)
+                    dist_done = (cur_px - extreme) if st.side == "LONG" else (extreme - cur_px)
+                    re_prog = max(0.0, min(100.0, (dist_done / max(dist_total, 1e-8)) * 100.0))
+                    re_text = f"等待收回止损位 ${re_trig_px:.4f}" + (f" (冷静 {cd_rem}s)" if cd_rem > 0 else "")
+                elif mode == "CANDLE":
+                    if ce:
+                        re_prog = min(100.0, (ce.get("favorable_streak", 0) / max(ce.get("required_streak", 1), 1)) * 100.0)
+                        re_text = ce.get("summary", "") + (f" · 冷静 {cd_rem}s" if cd_rem > 0 else "")
+                    else:
+                        re_text = f"等待 {st.reentry_candle_interval} K线企稳信号..."
+                else:  # TIMER
+                    total_cd = max(1, st.cooldown_sec)
+                    re_prog = max(0.0, min(100.0, ((total_cd - cd_rem) / total_cd) * 100.0))
+                    re_text = f"定时冷却剩余 {cd_rem}s" if cd_rem > 0 else "冷却完成，准备重开"
+
             return StrategyLiveMetrics(
                 current_price=cur_px,
                 total_pnl=round(total_pnl, 4),
                 total_roi_pct=round(total_roi, 2),
+                reversal_stop_price=rev_px,
+                reentry_trigger_price=re_trig_px,
+                reentry_progress_pct=round(re_prog, 1),
+                reentry_status_text=re_text,
+                reentry_candle_summary=re_candle_sum,
                 total_equity=round(total_eq, 2),
                 notional_value=0.0,
             )
@@ -1744,8 +1934,11 @@ class TradingEngine:
                     "current_margin": round(s.current_margin, 2),
                     "locked_profit": round(s.locked_profit, 2),
                     "current_roll_count": s.current_roll_count,
+                    "consecutive_losses": s.consecutive_losses,
                     "entry_price": s.entry_price,
                     "roll_anchor_price": s.roll_anchor_price,
+                    "last_stop_price": s.last_stop_price,
+                    "reentry_extreme_price": s.reentry_extreme_price,
                     "position_size": s.position_size,
                     "total_realized_pnl": round(s.total_realized_pnl, 2),
                     "total_fees": round(s.total_fees, 4),

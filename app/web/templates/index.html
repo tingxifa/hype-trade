@@ -407,8 +407,8 @@
                   <span class="badge" :class="statusBadgeClass(st.status)" x-text="statusLabel(st.status)"></span>
                 </div>
 
-                <!-- Top Live Price + Split Dual Table (Left: Anchor & Current Round | Right: Avg Entry & Cumulative) -->
-                <div class="bg-[#0d131b] rounded-lg border border-[#1f2c3b] overflow-hidden font-mono-num">
+                <!-- A. Holding / Opening Live Price & Dual Table -->
+                <div x-show="st.status !== 'COOLDOWN'" class="bg-[#0d131b] rounded-lg border border-[#1f2c3b] overflow-hidden font-mono-num">
                   <!-- Top Row: Current Live Price -->
                   <div class="px-3 py-2 border-b border-[#1a2533] flex items-center justify-between">
                     <span class="text-[11px] text-slate-400 font-sans">当前现价</span>
@@ -448,8 +448,43 @@
                   </div>
                 </div>
 
-                <!-- Centered Dual-Zone Progress Bar (Left Red = Stop-Loss, Center = SL Ref, Right Green = Next Roll) -->
-                <div>
+                <!-- B. Smart Re-Entry Stabilization Monitor Panel (when in COOLDOWN) -->
+                <div x-show="st.status === 'COOLDOWN'" class="bg-[#0d131b] rounded-lg border border-amber-500/35 overflow-hidden font-mono-num">
+                  <div class="px-3 py-2 border-b border-[#1a2533] flex items-center justify-between bg-amber-950/20">
+                    <span class="text-[11px] text-amber-300 font-sans font-semibold" x-text="'企稳监测 · ' + reentryModeLabel(st.reentry_mode)"></span>
+                    <div class="flex items-center gap-2">
+                      <span class="text-sm font-bold text-sky-300" x-text="fmtPrice(st.live?.current_price)"></span>
+                      <span x-show="st.max_consecutive_losses > 0" class="badge badge-amber text-[10px]"
+                            x-text="'连亏 ' + (st.consecutive_losses || 0) + '/' + st.max_consecutive_losses"></span>
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-2 divide-x divide-[#1a2533] text-xs">
+                    <div class="p-2.5 space-y-1.5">
+                      <div>
+                        <div class="text-slate-500 text-[10px] font-sans" x-text="st.side === 'LONG' ? '观察期最低价 (防接飞刀)' : '观察期最高价 (防追高)'"></div>
+                        <div class="text-amber-300 font-semibold" x-text="fmtPrice(st.reentry_extreme_price)"></div>
+                      </div>
+                      <div class="pt-1 border-t border-[#182330]">
+                        <div class="text-slate-500 text-[10px] font-sans">止损离场价</div>
+                        <div class="text-slate-300 font-semibold" x-text="fmtPrice(st.last_stop_price)"></div>
+                      </div>
+                    </div>
+                    <div class="p-2.5 space-y-1.5">
+                      <div>
+                        <div class="text-slate-500 text-[10px] font-sans">企稳重开触发价</div>
+                        <div class="text-emerald-300 font-semibold" x-text="st.live?.reentry_trigger_price ? fmtPrice(st.live.reentry_trigger_price) : '按K线信号'"></div>
+                      </div>
+                      <div class="pt-1 border-t border-[#182330]">
+                        <div class="text-slate-500 text-[10px] font-sans">策略累计净盈亏</div>
+                        <div class="font-semibold" :class="(st.live?.total_pnl || 0) >= 0 ? 'text-emerald-300' : 'text-rose-400'"
+                             x-text="fmtSignedPct(st.live?.total_roi_pct) + ' (' + fmtSigned(st.live?.total_pnl, 2) + ')'"></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Centered Dual-Zone Progress Bar (when Holding) -->
+                <div x-show="st.status !== 'COOLDOWN'">
                   <div class="flex justify-between text-[11px] font-mono-num mb-1">
                     <span class="text-rose-400" x-text="'止损: ' + (st.live?.stop_loss_price ? fmtPrice(st.live.stop_loss_price) : '无') + (st.stop_loss_ref === 'ANCHOR' && st.roll_mode === 'ADD_ON' ? ' (保盈)' : '')"></span>
                     <span :class="(st.live?.stop_loss_progress_pct || 0) > 0 ? 'text-rose-300' : 'text-emerald-300'"
@@ -478,6 +513,20 @@
                   </div>
                 </div>
 
+                <!-- Stabilization Progress Bar (when in COOLDOWN) -->
+                <div x-show="st.status === 'COOLDOWN'" class="space-y-1">
+                  <div class="flex justify-between text-[11px] font-mono-num">
+                    <span class="text-amber-300 font-sans truncate" x-text="st.live?.reentry_status_text || '正在监听实时行情企稳信号...'"></span>
+                    <span class="text-emerald-300 shrink-0 ml-2" x-text="fmtNum(st.live?.reentry_progress_pct || 0, 0) + '%'"></span>
+                  </div>
+                  <div class="w-full h-2 bg-[#0d131b] rounded-full overflow-hidden border border-amber-500/30">
+                    <div class="h-full bg-amber-400 transition-all duration-300"
+                         :style="'width:' + Math.min(100, st.live?.reentry_progress_pct || 0) + '%'"></div>
+                  </div>
+                  <div x-show="st.live?.reentry_candle_summary" class="text-[10px] text-sky-300 font-mono-num"
+                       x-text="st.live?.reentry_candle_summary"></div>
+                </div>
+
                 <!-- Capital, Fees & Roll Count -->
                 <div class="flex items-center justify-between text-xs font-mono-num text-slate-300">
                   <div>本金 <span class="text-white font-semibold" x-text="'$' + fmtNum(st.current_margin, 2)"></span>
@@ -491,9 +540,10 @@
                 <!-- Quick Actions (Guest: View Roll Timeline only | Admin: Full controls) -->
                 <div class="flex items-center gap-1.5 pt-2 border-t border-[#223040]">
                   <button @click="openDetailModal(st)" class="btn-ghost text-xs flex-1">滚仓链路</button>
+                  <button x-show="auth.authenticated && st.status === 'COOLDOWN'" @click="forceReopen(st.id)" class="btn-primary text-xs px-2.5 py-1">立即重开</button>
                   <button x-show="auth.authenticated && st.status === 'HOLDING'" @click="manualRoll(st.id)" class="btn-ghost text-xs text-emerald-300">立即滚仓</button>
                   <button x-show="auth.authenticated" @click="pauseStrategy(st.id)" class="btn-ghost text-xs text-amber-300">暂停</button>
-                  <button x-show="auth.authenticated" @click="closeStrategy(st.id)" class="btn-danger text-xs">平仓</button>
+                  <button x-show="auth.authenticated && st.position_size > 0" @click="closeStrategy(st.id)" class="btn-danger text-xs">平仓</button>
                 </div>
               </div>
             </template>
@@ -1097,17 +1147,68 @@
                 <div>
                   <label class="text-[11px] text-slate-400 block mb-1">触发止损后动作</label>
                   <select x-model="form.on_stop_loss" class="input-dark">
-                    <option value="STOP">停止策略（推荐）</option>
-                    <option value="COOLDOWN_REOPEN">冷却后用剩余本金重开</option>
+                    <option value="STOP">停止策略（最保守）</option>
+                    <option value="COOLDOWN_REOPEN">智能企稳后重开（推荐）</option>
                   </select>
-                </div>
-                <div x-show="form.on_stop_loss === 'COOLDOWN_REOPEN'">
-                  <label class="text-[11px] text-slate-400 block mb-1">冷却时长 (秒)</label>
-                  <input type="number" min="5" x-model.number="form.cooldown_sec" class="input-dark font-mono-num" />
                 </div>
                 <div>
                   <label class="text-[11px] text-slate-400 block mb-1">移动止损回撤 % (0=关)</label>
                   <input type="number" step="0.5" min="0" x-model.number="form.trailing_stop_pct" class="input-dark font-mono-num" />
+                </div>
+                <div>
+                  <label class="text-[11px] text-amber-300 block mb-1">连亏熔断次数 (0=关)</label>
+                  <input type="number" min="0" max="50" x-model.number="form.max_consecutive_losses" class="input-dark font-mono-num" title="连续亏损止损达到该次数后自动停止策略，防止无限接飞刀" />
+                </div>
+              </div>
+
+              <!-- Smart Post-Stop-Loss Re-Entry Stabilization Config -->
+              <div x-show="form.on_stop_loss === 'COOLDOWN_REOPEN'" class="pt-2.5 border-t border-[#1e2c3c] space-y-2.5">
+                <div class="text-[11px] font-semibold text-amber-300">止损后智能企稳重开条件（实时抓取 Hyperliquid 行情 & K 线）</div>
+                <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label class="text-[11px] text-slate-400 block mb-1">企稳判断模式</label>
+                    <select x-model="form.reentry_mode" class="input-dark">
+                      <option value="REBOUND">止跌反弹确认 (防接飞刀推荐)</option>
+                      <option value="HYBRID">双重确认 (反弹 + K线均线)</option>
+                      <option value="CANDLE">K线企稳形态 (连阳/连阴)</option>
+                      <option value="BREAKOUT">假跌破收回 (重站回止损价)</option>
+                      <option value="TIMER">纯定时冷却 (仅按秒数)</option>
+                    </select>
+                  </div>
+                  <div x-show="['REBOUND','HYBRID','BREAKOUT'].includes(form.reentry_mode)">
+                    <label class="text-[11px] text-slate-400 block mb-1" x-text="form.reentry_mode==='BREAKOUT' ? '收回止损价上方 %' : '自极值反弹幅度 %'"></label>
+                    <input type="number" step="0.1" min="0.05" max="20" x-model.number="form.reentry_rebound_pct" class="input-dark font-mono-num" />
+                  </div>
+                  <div>
+                    <label class="text-[11px] text-slate-400 block mb-1">最短冷静观察 (秒)</label>
+                    <input type="number" min="0" x-model.number="form.cooldown_sec" class="input-dark font-mono-num" title="止损后至少观察 N 秒过滤瞬时毛刺插针" />
+                  </div>
+                  <template x-if="['CANDLE','HYBRID'].includes(form.reentry_mode)">
+                    <div>
+                      <label class="text-[11px] text-slate-400 block mb-1">K 线周期</label>
+                      <select x-model="form.reentry_candle_interval" class="input-dark font-mono-num">
+                        <option value="1m">1m (短线灵敏)</option>
+                        <option value="3m">3m</option>
+                        <option value="5m">5m (推荐)</option>
+                        <option value="15m">15m (稳健)</option>
+                        <option value="1h">1h</option>
+                      </select>
+                    </div>
+                  </template>
+                  <template x-if="['CANDLE','HYBRID'].includes(form.reentry_mode)">
+                    <div>
+                      <label class="text-[11px] text-slate-400 block mb-1">连续顺向 K 线根数</label>
+                      <input type="number" min="1" max="5" x-model.number="form.reentry_confirm_candles" class="input-dark font-mono-num" />
+                    </div>
+                  </template>
+                  <template x-if="['CANDLE','HYBRID'].includes(form.reentry_mode)">
+                    <div class="flex items-end pb-1.5">
+                      <label class="flex items-center gap-2 text-xs cursor-pointer">
+                        <input type="checkbox" x-model="form.reentry_require_ema" class="accent-emerald-400" />
+                        <span>要求站上 EMA7</span>
+                      </label>
+                    </div>
+                  </template>
                 </div>
               </div>
 

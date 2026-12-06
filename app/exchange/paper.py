@@ -15,7 +15,7 @@ from app.engine.calculator import (
     round_price_hl,
     round_size_hl,
 )
-from app.exchange.base import AccountState, CoinMeta, ExchangeClient, OrderResult, PositionInfo
+from app.exchange.base import AccountState, Candle, CoinMeta, ExchangeClient, OrderResult, PositionInfo
 from app.exchange.ws_feed import HyperliquidWSFeed
 
 logger = logging.getLogger(__name__)
@@ -90,6 +90,8 @@ class PaperExchangeClient(ExchangeClient):
         self._orders: dict[str, _PaperOpenOrder] = {}
         self._live_feed_ok: bool = False
         self._ws_feed: HyperliquidWSFeed | None = None
+        self._candle_cache: dict[tuple[str, str], tuple[float, list[Candle]]] = {}
+        self._candle_overrides: dict[str, list[Candle]] = {}
         self._init_fallback_coins()
 
     def _init_fallback_coins(self) -> None:
@@ -156,6 +158,54 @@ class PaperExchangeClient(ExchangeClient):
 
     def get_price_overrides(self) -> dict[str, float]:
         return dict(self._price_overrides)
+
+    def set_candles_override(self, symbol: str, candles: list[Candle]) -> None:
+        self._candle_overrides[symbol.upper()] = list(candles)
+
+    def clear_candles_override(self, symbol: str) -> None:
+        self._candle_overrides.pop(symbol.upper(), None)
+
+    async def get_candles(self, symbol: str, interval: str = "5m", limit: int = 25) -> list[Candle]:
+        sym = symbol.upper()
+        if sym in self._candle_overrides:
+            return self._candle_overrides[sym][-limit:]
+        if not self.fetch_live_prices:
+            return []
+        key = (sym, interval)
+        now = time.monotonic()
+        cached = self._candle_cache.get(key)
+        if cached and now - cached[0] < 10.0:
+            return cached[1][-limit:]
+        interval_ms_map = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000}
+        step_ms = interval_ms_map.get(interval, 300_000)
+        end_ms = int(time.time() * 1000)
+        start_ms = end_ms - step_ms * max(limit + 2, 20)
+        try:
+            if self._http is None:
+                self._http = httpx.AsyncClient(timeout=6.0)
+            resp = await self._http.post(
+                HL_MAINNET_INFO_URL,
+                json={"type": "candleSnapshot", "req": {"coin": sym, "interval": interval, "startTime": start_ms, "endTime": end_ms}},
+            )
+            resp.raise_for_status()
+            raw = resp.json()
+            candles = [
+                Candle(
+                    timestamp_ms=int(c["t"]),
+                    open=float(c["o"]),
+                    high=float(c["h"]),
+                    low=float(c["l"]),
+                    close=float(c["c"]),
+                    volume=float(c.get("v", 0.0)),
+                )
+                for c in raw
+                if isinstance(c, dict) and "o" in c and "c" in c
+            ]
+            self._candle_cache[key] = (now, candles)
+            return candles[-limit:]
+        except Exception as exc:
+            logger.debug("Paper candle fetch failed for %s %s: %s", sym, interval, exc)
+            return cached[1][-limit:] if cached else []
 
     async def _refresh_meta(self, force: bool = False) -> None:
         if not self.fetch_live_prices:

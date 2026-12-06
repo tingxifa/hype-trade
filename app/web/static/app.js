@@ -560,7 +560,13 @@ function hypeApp() {
         max_drawdown_pct: 0,
         reversal_stop_pct: 20,
         on_stop_loss: "STOP",
-        cooldown_sec: 60,
+        cooldown_sec: 30,
+        reentry_mode: "REBOUND",
+        reentry_rebound_pct: 0.8,
+        reentry_candle_interval: "5m",
+        reentry_confirm_candles: 2,
+        reentry_require_ema: true,
+        max_consecutive_losses: 3,
         auto_start: true,
       };
       this.formCoinSearch = "HYPE";
@@ -603,7 +609,13 @@ function hypeApp() {
         max_drawdown_pct: st.max_drawdown_pct,
         reversal_stop_pct: st.reversal_stop_pct ?? 0,
         on_stop_loss: st.on_stop_loss,
-        cooldown_sec: st.cooldown_sec,
+        cooldown_sec: st.cooldown_sec ?? 30,
+        reentry_mode: st.reentry_mode || "REBOUND",
+        reentry_rebound_pct: st.reentry_rebound_pct ?? 0.8,
+        reentry_candle_interval: st.reentry_candle_interval || "5m",
+        reentry_confirm_candles: st.reentry_confirm_candles ?? 2,
+        reentry_require_ema: st.reentry_require_ema ?? true,
+        max_consecutive_losses: st.max_consecutive_losses ?? 3,
         auto_start: false,
       };
       this.formCoinSearch = st.symbol;
@@ -720,6 +732,17 @@ function hypeApp() {
       try {
         await this.api(`/api/strategies/${id}/roll`, { method: "POST" });
         this.showToast("手动滚仓已执行");
+        await this.loadStrategies();
+      } catch (e) {
+        this.showToast(e.message, "error");
+      }
+    },
+
+    async forceReopen(id) {
+      if (!confirm("确认跳过当前企稳观察，立即按最新价重新开仓吗？")) return;
+      try {
+        await this.api(`/api/strategies/${id}/reopen`, { method: "POST" });
+        this.showToast("已手动触发重新开仓");
         await this.loadStrategies();
       } catch (e) {
         this.showToast(e.message, "error");
@@ -911,12 +934,22 @@ function hypeApp() {
         ROLLING_CLOSE: "滚仓平仓中",
         ROLLING_ADD: "浮盈加仓中",
         CLOSING: "平仓中",
-        COOLDOWN: "止损冷却中",
+        COOLDOWN: "企稳观察中",
         PAUSED: "已暂停",
         STOPPED: "已停止",
         ERROR: "异常暂停",
       };
       return map[s] || s;
+    },
+    reentryModeLabel(m) {
+      const map = {
+        REBOUND: "止跌反弹确认",
+        HYBRID: "反弹 + K线双确认",
+        CANDLE: "K线企稳形态",
+        BREAKOUT: "收回止损价",
+        TIMER: "定时冷却",
+      };
+      return map[m] || m || "止跌反弹确认";
     },
     statusBadgeClass(s) {
       if (["HOLDING"].includes(s)) return "badge-green";

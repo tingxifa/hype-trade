@@ -2019,12 +2019,16 @@ class TradingEngine:
                     if s.entry_price and px > 0:
                         strat_upnl += calc_unrealized_pnl(s.side, s.entry_price, px, s.position_size)
 
+            account_mode = "PAPER" if target_mode == "PAPER" else "STANDARD"
+            spot_equity = 0.0
             if is_active_mode:
                 acct = self._last_account_state or await self.client.get_account_state()
                 equity = acct.equity
                 available = acct.available_balance
                 margin_used = acct.total_margin_used
                 upnl = acct.unrealized_pnl
+                account_mode = getattr(acct, "account_mode", account_mode)
+                spot_equity = float(getattr(acct, "spot_equity", 0.0) or 0.0)
                 if isinstance(self.client, PaperExchangeClient):
                     total_realized = self.client.realized_pnl
                     init_bal: float | None = self.client.initial_balance
@@ -2086,6 +2090,8 @@ class TradingEngine:
             "trading_mode": target_mode,
             "active_engine_mode": self.trading_mode,
             "is_viewing_active_mode": is_active_mode,
+            "account_mode": account_mode,
+            "spot_equity": round(spot_equity, 2),
             "paper_initial_balance": round(init_bal, 2) if init_bal is not None else None,
             "account_equity": round(equity, 2),
             "available_balance": round(available, 2),

@@ -34,6 +34,8 @@ function hypeApp() {
       trading_mode: "PAPER",
       active_engine_mode: "PAPER",
       is_viewing_active_mode: true,
+      account_mode: "PAPER",
+      spot_equity: 0,
       paper_initial_balance: null,
       account_equity: 0,
       available_balance: 0,

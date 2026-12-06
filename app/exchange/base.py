@@ -42,6 +42,8 @@ class AccountState:
     total_margin_used: float
     unrealized_pnl: float
     positions: dict[str, PositionInfo] = field(default_factory=dict)
+    account_mode: str = "PAPER"  # PAPER | UNIFIED | PORTFOLIO_MARGIN | STANDARD
+    spot_equity: float = 0.0
 
 
 @dataclass

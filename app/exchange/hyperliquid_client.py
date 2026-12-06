@@ -37,6 +37,10 @@ class HyperliquidExchangeClient(ExchangeClient):
         self._last_mids_fetch: float = 0.0
         self._last_acct_fetch: float = 0.0
         self._cached_acct: AccountState | None = None
+        self._user_abstraction: str | None = None
+        self._last_abstraction_fetch: float = 0.0
+        self._spot_token_prices: dict[str, float] = {"USDC": 1.0, "USDT0": 1.0, "USDE": 1.0, "USDH": 1.0}
+        self._last_spot_px_fetch: float = 0.0
         self._candle_cache: dict[tuple[str, str], tuple[float, list[Candle]]] = {}
         self._ws_feed: HyperliquidWSFeed | None = None
 
@@ -154,22 +158,84 @@ class HyperliquidExchangeClient(ExchangeClient):
             logger.debug("Hyperliquid candle fetch failed for %s %s: %s", sym, interval, exc)
             return cached[1][-limit:] if cached else []
 
+    async def _get_user_abstraction(self, force: bool = False) -> str:
+        now = time.monotonic()
+        if not force and self._user_abstraction is not None and now - self._last_abstraction_fetch < 60.0:
+            return self._user_abstraction
+        try:
+            raw = await asyncio.to_thread(self._info.query_user_abstraction_state, self.account_address)
+            mode_str = str(raw).strip() if raw is not None else "disabled"
+        except Exception as exc:
+            logger.debug("query_user_abstraction_state failed (%s): %s", self.mode, exc)
+            mode_str = self._user_abstraction or "disabled"
+        self._user_abstraction = mode_str
+        self._last_abstraction_fetch = now
+        return mode_str
+
+    async def _get_spot_token_prices(self) -> dict[str, float]:
+        now = time.monotonic()
+        if len(self._spot_token_prices) > 4 and now - self._last_spot_px_fetch < 60.0:
+            return self._spot_token_prices
+        prices = {"USDC": 1.0, "USDT0": 1.0, "USDE": 1.0, "USDH": 1.0}
+        try:
+            raw = await asyncio.to_thread(self._info.spot_meta_and_asset_ctxs)
+            if isinstance(raw, list) and len(raw) >= 2:
+                meta_obj, ctxs = raw[0], raw[1]
+                tokens = {t["index"]: str(t["name"]).upper() for t in meta_obj.get("tokens", [])}
+                for u, ctx in zip(meta_obj.get("universe", []), ctxs):
+                    t_list = u.get("tokens", [])
+                    if len(t_list) == 2 and tokens.get(t_list[1]) == "USDC":
+                        px = float(ctx.get("midPx") or ctx.get("markPx") or 0.0)
+                        base_name = tokens.get(t_list[0], "")
+                        if base_name and px > 0:
+                            prices[base_name] = px
+            self._spot_token_prices = prices
+            self._last_spot_px_fetch = now
+        except Exception as exc:
+            logger.debug("spot_meta_and_asset_ctxs fetch failed (%s): %s", self.mode, exc)
+        return self._spot_token_prices
+
     async def get_account_state(self, force: bool = False) -> AccountState:
         now = time.monotonic()
         if not force and self._cached_acct is not None and now - self._last_acct_fetch < 2.0:
             return self._cached_acct
         await asyncio.to_thread(self._ensure_clients)
         if not self.account_address:
-            return AccountState(equity=0.0, available_balance=0.0, total_margin_used=0.0, unrealized_pnl=0.0)
-        state = await asyncio.to_thread(self._info.user_state, self.account_address)
-        margin_summary = state.get("marginSummary", {})
-        equity = float(margin_summary.get("accountValue", 0.0))
-        total_margin_used = float(margin_summary.get("totalMarginUsed", 0.0))
-        withdrawable = float(state.get("withdrawable", max(0.0, equity - total_margin_used)))
+            return AccountState(
+                equity=0.0,
+                available_balance=0.0,
+                total_margin_used=0.0,
+                unrealized_pnl=0.0,
+                account_mode="STANDARD",
+            )
+
+        # Query Perp clearinghouseState + Spot clearinghouseState + User Abstraction together
+        # so Unified Account / Portfolio Margin / Standard accounts all report real Hyperliquid balances.
+        state_task = asyncio.to_thread(self._info.user_state, self.account_address)
+        spot_task = asyncio.to_thread(self._info.spot_user_state, self.account_address)
+        abs_task = self._get_user_abstraction(force=force)
+        state, spot_state, abstraction = await asyncio.gather(
+            state_task,
+            spot_task,
+            abs_task,
+            return_exceptions=True,
+        )
+        if isinstance(state, Exception):
+            raise state
+        if isinstance(spot_state, Exception):
+            logger.debug("spot_user_state fetch failed (%s): %s", self.mode, spot_state)
+            spot_state = {}
+        if isinstance(abstraction, Exception):
+            abstraction = "disabled"
+
+        margin_summary = (state or {}).get("marginSummary", {})
+        perp_equity = float(margin_summary.get("accountValue", 0.0))
+        perp_margin_used = float(margin_summary.get("totalMarginUsed", 0.0))
+        perp_withdrawable = float((state or {}).get("withdrawable", max(0.0, perp_equity - perp_margin_used)))
 
         positions: dict[str, PositionInfo] = {}
         total_upnl = 0.0
-        for item in state.get("assetPositions", []):
+        for item in (state or {}).get("assetPositions", []):
             p = item.get("position", {})
             szi = float(p.get("szi", 0.0))
             if abs(szi) <= 1e-12:
@@ -197,12 +263,65 @@ class HyperliquidExchangeClient(ExchangeClient):
                 liquidation_price=liq_px,
             )
 
+        # Parse Spot / Unified balances
+        spot_balances = (spot_state or {}).get("balances", []) if isinstance(spot_state, dict) else []
+        usdc_total = 0.0
+        usdc_hold = 0.0
+        usdc_spot_hold = 0.0
+        non_usdc_balances: list[tuple[str, float]] = []
+        for b in spot_balances:
+            coin = str(b.get("coin", "")).upper()
+            tot = float(b.get("total", 0.0) or 0.0)
+            if coin == "USDC":
+                usdc_total = tot
+                usdc_hold = float(b.get("hold", 0.0) or 0.0)
+                usdc_spot_hold = float(b.get("spotHold", 0.0) or 0.0)
+            elif abs(tot) > 1e-8:
+                non_usdc_balances.append((coin, tot))
+
+        spot_other_usd = 0.0
+        if non_usdc_balances:
+            spot_px_map = await self._get_spot_token_prices()
+            for coin, tot in non_usdc_balances:
+                px = spot_px_map.get(coin) or self._mids.get(coin) or 0.0
+                spot_other_usd += tot * px
+        spot_all_usd = usdc_total + spot_other_usd
+
+        abs_lower = str(abstraction).lower()
+        is_portfolio_margin = abs_lower == "portfoliomargin" or bool(
+            isinstance(spot_state, dict) and spot_state.get("portfolioMarginEnabled")
+        )
+        is_unified = abs_lower in ("unifiedaccount", "dexabstraction") or is_portfolio_margin
+
+        if is_unified:
+            account_mode = "PORTFOLIO_MARGIN" if is_portfolio_margin else "UNIFIED"
+            # In Hyperliquid Unified Account / Portfolio Margin:
+            # spotClearinghouseState is the source of truth for total equity (already reflects perp PnL & margins).
+            # clearinghouseState.marginSummary ONLY reflects margin currently allocated to open perp positions.
+            equity = spot_all_usd if (spot_all_usd > 0 or perp_equity <= 0) else perp_equity
+            total_margin_used = perp_margin_used
+            if is_portfolio_margin and usdc_hold < 0:
+                available_balance = max(0.0, usdc_total - perp_margin_used - max(0.0, usdc_spot_hold))
+            else:
+                available_balance = max(0.0, usdc_total - max(0.0, usdc_hold)) + max(0.0, perp_withdrawable)
+                if equity > 0:
+                    available_balance = min(equity, available_balance)
+            spot_equity = spot_other_usd
+        else:
+            account_mode = "STANDARD"
+            equity = perp_equity
+            total_margin_used = perp_margin_used
+            available_balance = perp_withdrawable
+            spot_equity = spot_all_usd
+
         acct = AccountState(
             equity=equity,
-            available_balance=withdrawable,
+            available_balance=available_balance,
             total_margin_used=total_margin_used,
             unrealized_pnl=total_upnl,
             positions=positions,
+            account_mode=account_mode,
+            spot_equity=spot_equity,
         )
         self._cached_acct = acct
         self._last_acct_fetch = time.monotonic()
@@ -403,17 +522,25 @@ class HyperliquidExchangeClient(ExchangeClient):
             mids = await self.get_all_mids()
             acct = await self.get_account_state(force=True) if self.account_address else None
             ws_st = self.get_feed_status()
+            mode_cn = {
+                "UNIFIED": "统一账户",
+                "PORTFOLIO_MARGIN": "组合保证金",
+                "STANDARD": "标准合约账户",
+            }.get(acct.account_mode if acct else "", "")
+            mode_suffix = f" · {mode_cn}" if mode_cn else ""
             return {
                 "ok": True,
                 "mode": self.mode,
                 "account_address": self.account_address,
+                "account_mode": acct.account_mode if acct else None,
                 "signer_ready": self._exchange is not None,
                 "ws_connected": ws_st.get("ws_connected", False),
                 "ws_msg_count": ws_st.get("ws_msg_count", 0),
                 "coins_loaded": len(meta),
                 "hype_price": mids.get("HYPE"),
-                "equity": acct.equity if acct else None,
-                "message": f"Hyperliquid {self.mode} 连接成功（{'WS实时流' if ws_st.get('ws_connected') else 'REST'}）",
+                "equity": round(acct.equity, 2) if acct else None,
+                "available_balance": round(acct.available_balance, 2) if acct else None,
+                "message": f"Hyperliquid {self.mode} 连接成功（{'WS实时流' if ws_st.get('ws_connected') else 'REST'}{mode_suffix}）",
             }
         except Exception as exc:
             return {

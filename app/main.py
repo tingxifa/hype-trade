@@ -13,7 +13,7 @@ from fastapi.templating import Jinja2Templates
 from app.api import auth, dashboard, orders, settings as settings_api, strategies
 from app.config import settings
 from app.database import SessionLocal, get_db, init_db
-from app.engine.trading_engine import TradingEngine
+from app.engine.manager import EngineManager
 
 logging.basicConfig(
     level=getattr(logging, settings.log_level.upper(), logging.INFO),
@@ -35,17 +35,18 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         init_db()
-        engine = TradingEngine(
+        manager = EngineManager(
             session_factory=sf,
             exchange_client=exchange_client,
             fetch_live_prices=fetch_live_prices,
         )
-        app.state.engine = engine
+        app.state.engine_manager = manager
+        app.state.engine = manager.default_engine
         if start_engine:
-            await engine.start()
+            await manager.start_all()
         yield
         if start_engine:
-            await engine.stop()
+            await manager.stop_all()
 
     app = FastAPI(
         title="Hype-Trade | Hyperliquid 自动滚仓交易系统",

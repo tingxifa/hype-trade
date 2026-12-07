@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.auth import require_auth
 from app.database import get_db
 from app.engine.calculator import simulate_rolling_preview
+from app.engine.manager import EngineManager
 from app.engine.trading_engine import ACTIVE_STATUSES, TradingEngine
 from app.models import RollCycle, Strategy
 from app.schemas import PreviewRequest, RollCycleOut, StrategyCreate, StrategyOut, StrategyUpdate
@@ -14,8 +15,17 @@ from app.schemas import PreviewRequest, RollCycleOut, StrategyCreate, StrategyOu
 router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 
 
-def get_engine(request: Request) -> TradingEngine:
-    return request.app.state.engine
+def get_manager(request: Request) -> EngineManager:
+    return request.app.state.engine_manager
+
+
+def _resolve_mode(mode: str | None, default_mode: str) -> str:
+    if not mode:
+        return default_mode
+    m = mode.strip().upper()
+    if m not in ("PAPER", "TESTNET", "MAINNET"):
+        raise HTTPException(status_code=400, detail=f"不支持的环境模式: {mode}")
+    return m
 
 
 def _serialize_strategy(st: Strategy, engine: TradingEngine) -> StrategyOut:
@@ -24,8 +34,22 @@ def _serialize_strategy(st: Strategy, engine: TradingEngine) -> StrategyOut:
     return out
 
 
+def _get_strategy_and_engine(
+    strategy_id: int, manager: EngineManager, db: Session
+) -> tuple[Strategy, TradingEngine]:
+    st = db.get(Strategy, strategy_id)
+    if not st:
+        raise HTTPException(status_code=404, detail="策略不存在")
+    return st, manager.get_engine(st.trading_mode)
+
+
 @router.post("/preview", dependencies=[Depends(require_auth)])
-async def preview_strategy(req: PreviewRequest, engine: TradingEngine = Depends(get_engine)):
+async def preview_strategy(
+    req: PreviewRequest,
+    mode: str | None = None,
+    manager: EngineManager = Depends(get_manager),
+):
+    engine = manager.get_engine(_resolve_mode(mode, manager.default_mode))
     mids = await engine.client.get_all_mids()
     sym = req.symbol.strip().upper()
     ref_price = mids.get(sym) or req.reference_price
@@ -49,25 +73,26 @@ async def preview_strategy(req: PreviewRequest, engine: TradingEngine = Depends(
 async def list_strategies(
     all_modes: bool = False,
     mode: str | None = None,
-    engine: TradingEngine = Depends(get_engine),
+    manager: EngineManager = Depends(get_manager),
     db: Session = Depends(get_db),
 ):
     stmt = select(Strategy).order_by(desc(Strategy.id))
     if not all_modes:
-        target_mode = (mode or engine.trading_mode).strip().upper()
-        if target_mode not in ("PAPER", "TESTNET", "MAINNET"):
-            raise HTTPException(status_code=400, detail=f"不支持的环境模式: {mode}")
+        target_mode = _resolve_mode(mode, manager.default_mode)
         stmt = stmt.where(Strategy.trading_mode == target_mode)
     rows = db.scalars(stmt).all()
-    return [_serialize_strategy(s, engine) for s in rows]
+    return [_serialize_strategy(s, manager.get_engine(s.trading_mode)) for s in rows]
 
 
 @router.post("", response_model=StrategyOut, dependencies=[Depends(require_auth)])
 async def create_strategy(
     req: StrategyCreate,
-    engine: TradingEngine = Depends(get_engine),
+    mode: str | None = None,
+    manager: EngineManager = Depends(get_manager),
     db: Session = Depends(get_db),
 ):
+    target_mode = _resolve_mode(mode, manager.default_mode)
+    engine = manager.get_engine(target_mode)
     if req.initial_margin * req.leverage < 10.0:
         raise HTTPException(
             status_code=400,
@@ -84,7 +109,7 @@ async def create_strategy(
         **data,
         current_margin=req.initial_margin,
         peak_equity=req.initial_margin,
-        trading_mode=engine.trading_mode,
+        trading_mode=target_mode,
         status="IDLE",
     )
     db.add(st)
@@ -107,12 +132,10 @@ async def create_strategy(
 @router.get("/{strategy_id}", response_model=StrategyOut)
 async def get_strategy(
     strategy_id: int,
-    engine: TradingEngine = Depends(get_engine),
+    manager: EngineManager = Depends(get_manager),
     db: Session = Depends(get_db),
 ):
-    st = db.get(Strategy, strategy_id)
-    if not st:
-        raise HTTPException(status_code=404, detail="策略不存在")
+    st, engine = _get_strategy_and_engine(strategy_id, manager, db)
     return _serialize_strategy(st, engine)
 
 
@@ -120,12 +143,10 @@ async def get_strategy(
 async def update_strategy(
     strategy_id: int,
     req: StrategyUpdate,
-    engine: TradingEngine = Depends(get_engine),
+    manager: EngineManager = Depends(get_manager),
     db: Session = Depends(get_db),
 ):
-    st = db.get(Strategy, strategy_id)
-    if not st:
-        raise HTTPException(status_code=404, detail="策略不存在")
+    st, engine = _get_strategy_and_engine(strategy_id, manager, db)
 
     updates = req.model_dump(exclude_unset=True)
     if st.position_size > 0:
@@ -149,12 +170,10 @@ async def update_strategy(
 @router.delete("/{strategy_id}", dependencies=[Depends(require_auth)])
 async def delete_strategy(
     strategy_id: int,
-    engine: TradingEngine = Depends(get_engine),
+    manager: EngineManager = Depends(get_manager),
     db: Session = Depends(get_db),
 ):
-    st = db.get(Strategy, strategy_id)
-    if not st:
-        raise HTTPException(status_code=404, detail="策略不存在")
+    st, engine = _get_strategy_and_engine(strategy_id, manager, db)
     if st.status in ACTIVE_STATUSES or st.position_size > 0:
         raise HTTPException(status_code=400, detail="请先暂停并平仓后再删除该策略")
     name = st.name
@@ -165,7 +184,12 @@ async def delete_strategy(
 
 
 @router.post("/{strategy_id}/start", response_model=StrategyOut, dependencies=[Depends(require_auth)])
-async def start_strategy(strategy_id: int, engine: TradingEngine = Depends(get_engine)):
+async def start_strategy(
+    strategy_id: int,
+    manager: EngineManager = Depends(get_manager),
+    db: Session = Depends(get_db),
+):
+    _, engine = _get_strategy_and_engine(strategy_id, manager, db)
     try:
         st = await engine.start_strategy(strategy_id)
         return _serialize_strategy(st, engine)
@@ -174,7 +198,12 @@ async def start_strategy(strategy_id: int, engine: TradingEngine = Depends(get_e
 
 
 @router.post("/{strategy_id}/pause", response_model=StrategyOut, dependencies=[Depends(require_auth)])
-async def pause_strategy(strategy_id: int, engine: TradingEngine = Depends(get_engine)):
+async def pause_strategy(
+    strategy_id: int,
+    manager: EngineManager = Depends(get_manager),
+    db: Session = Depends(get_db),
+):
+    _, engine = _get_strategy_and_engine(strategy_id, manager, db)
     try:
         st = await engine.pause_strategy(strategy_id)
         return _serialize_strategy(st, engine)
@@ -183,7 +212,12 @@ async def pause_strategy(strategy_id: int, engine: TradingEngine = Depends(get_e
 
 
 @router.post("/{strategy_id}/close", response_model=StrategyOut, dependencies=[Depends(require_auth)])
-async def close_strategy(strategy_id: int, engine: TradingEngine = Depends(get_engine)):
+async def close_strategy(
+    strategy_id: int,
+    manager: EngineManager = Depends(get_manager),
+    db: Session = Depends(get_db),
+):
+    _, engine = _get_strategy_and_engine(strategy_id, manager, db)
     try:
         st = await engine.manual_close_strategy(strategy_id)
         return _serialize_strategy(st, engine)
@@ -192,7 +226,12 @@ async def close_strategy(strategy_id: int, engine: TradingEngine = Depends(get_e
 
 
 @router.post("/{strategy_id}/roll", response_model=StrategyOut, dependencies=[Depends(require_auth)])
-async def roll_strategy(strategy_id: int, engine: TradingEngine = Depends(get_engine)):
+async def roll_strategy(
+    strategy_id: int,
+    manager: EngineManager = Depends(get_manager),
+    db: Session = Depends(get_db),
+):
+    _, engine = _get_strategy_and_engine(strategy_id, manager, db)
     try:
         st = await engine.manual_roll_strategy(strategy_id)
         return _serialize_strategy(st, engine)
@@ -201,7 +240,12 @@ async def roll_strategy(strategy_id: int, engine: TradingEngine = Depends(get_en
 
 
 @router.post("/{strategy_id}/reopen", response_model=StrategyOut, dependencies=[Depends(require_auth)])
-async def force_reopen_strategy(strategy_id: int, engine: TradingEngine = Depends(get_engine)):
+async def force_reopen_strategy(
+    strategy_id: int,
+    manager: EngineManager = Depends(get_manager),
+    db: Session = Depends(get_db),
+):
+    _, engine = _get_strategy_and_engine(strategy_id, manager, db)
     try:
         st = await engine.force_reopen_strategy(strategy_id)
         return _serialize_strategy(st, engine)

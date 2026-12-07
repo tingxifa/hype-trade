@@ -23,7 +23,7 @@ def _ensure_sqlite_dir(url: str) -> None:
 def create_db_engine(database_url: str | None = None):
     url = database_url or settings.database_url
     _ensure_sqlite_dir(url)
-    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
+    connect_args = {"check_same_thread": False, "timeout": 15} if url.startswith("sqlite") else {}
     eng = create_engine(url, connect_args=connect_args, future=True)
 
     if url.startswith("sqlite"):
@@ -33,7 +33,7 @@ def create_db_engine(database_url: str | None = None):
             cursor.execute("PRAGMA journal_mode=WAL;")
             cursor.execute("PRAGMA synchronous=NORMAL;")
             cursor.execute("PRAGMA foreign_keys=ON;")
-            cursor.execute("PRAGMA busy_timeout=5000;")
+            cursor.execute("PRAGMA busy_timeout=15000;")
             cursor.close()
 
     return eng

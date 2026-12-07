@@ -56,6 +56,7 @@ class TradingEngine:
         session_factory: sessionmaker,
         exchange_client: ExchangeClient | None = None,
         fetch_live_prices: bool = True,
+        fixed_mode: str | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.fetch_live_prices = fetch_live_prices
@@ -74,7 +75,8 @@ class TradingEngine:
         self._maker_chase_counts: dict[int, int] = {}  # strategy_id -> requote count for MAKER_CHASE
         self._active_db: Session | None = None
 
-        self.trading_mode: str = env_settings.trading_mode.upper()
+        self._fixed_mode: bool = bool(fixed_mode)
+        self.trading_mode: str = (fixed_mode or env_settings.trading_mode).upper()
         self.client: ExchangeClient = exchange_client or self._build_client(self.trading_mode)
 
     @contextmanager
@@ -247,10 +249,11 @@ class TradingEngine:
             return
         with self.session_factory() as db:
             ensure_default_admin(db)
-            saved_mode = self._get_setting(db, "trading_mode", "")
-            if saved_mode and saved_mode in ("PAPER", "TESTNET", "MAINNET") and saved_mode != self.trading_mode:
-                self.trading_mode = saved_mode
-                self.client = self._build_client(saved_mode)
+            if not self._fixed_mode:
+                saved_mode = self._get_setting(db, "trading_mode", "")
+                if saved_mode and saved_mode in ("PAPER", "TESTNET", "MAINNET") and saved_mode != self.trading_mode:
+                    self.trading_mode = saved_mode
+                    self.client = self._build_client(saved_mode)
             if not self._get_setting(db, "trading_mode", ""):
                 init_bal = (
                     self.client.initial_balance

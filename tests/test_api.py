@@ -250,3 +250,21 @@ def test_security_hardening_and_guest_multimode_viewing(client: TestClient):
     assert client.post("/api/auth/logout").status_code == 200
     client.cookies.set("hype_session", new_cookie)
     assert client.get("/api/settings").status_code == 401
+
+
+def test_engine_manager_initializes_three_independent_modes(tmp_path):
+    """EngineManager instantiates PAPER, TESTNET, and MAINNET as 3 independent concurrent engines."""
+    from app.engine.manager import EngineManager
+
+    db_url = f"sqlite:///{tmp_path / 'multi_engine.db'}"
+    eng = create_db_engine(db_url)
+    Base.metadata.create_all(bind=eng)
+    sf = sessionmaker(bind=eng, autoflush=False, autocommit=False, expire_on_commit=False)
+
+    mgr = EngineManager(session_factory=sf, exchange_client=None, fetch_live_prices=False)
+    assert set(mgr.engines.keys()) == {"PAPER", "TESTNET", "MAINNET"}
+    assert mgr.get_engine("PAPER").trading_mode == "PAPER"
+    assert mgr.get_engine("TESTNET").trading_mode == "TESTNET"
+    assert mgr.get_engine("MAINNET").trading_mode == "MAINNET"
+    assert mgr.get_engine("PAPER") is not mgr.get_engine("MAINNET")
+    assert mgr.get_engine("TESTNET") is not mgr.get_engine("MAINNET")

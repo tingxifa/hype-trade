@@ -63,10 +63,10 @@
             <div class="text-sm font-bold tracking-wide leading-none">HYPE·TRADE</div>
           </div>
 
-          <!-- Environment View Switcher (NEVER stops backend running engine; switches view only) -->
+          <!-- Environment Switcher (All 3 engines run concurrently in background!) -->
           <div class="flex items-center bg-[#0a0f15] border border-[#223040] rounded-lg p-0.5 text-[11px] font-semibold"
                :class="envSwitching ? 'opacity-70 pointer-events-none' : ''"
-               title="点击切换查看各盘数据（仅切换页面视图，不影响后台实盘/模拟盘运行）">
+               title="模拟盘 / 测试网 / 生产实盘三引擎后台独立并行运行，切换视图互不干扰">
             <button @click="switchEnvironment('PAPER')"
                     :disabled="envSwitching"
                     class="px-2 py-0.5 rounded-md transition"
@@ -86,18 +86,11 @@
               生产实盘
             </button>
           </div>
-          <div x-show="summary.active_engine_mode && summary.active_engine_mode !== summary.trading_mode"
-               class="flex items-center gap-1.5">
-            <span class="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-400/35 text-amber-300 whitespace-nowrap"
-                  x-text="'仅查看 · 后台运行: ' + modeLabel(summary.active_engine_mode)"></span>
-            <button x-show="auth.authenticated"
-                    @click="executeEnvironmentSwitch(summary.trading_mode)"
-                    :disabled="envSwitching"
-                    class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/25 whitespace-nowrap transition"
-                    title="将后台交易引擎切换至当前查看的盘">
-              切引擎到此盘
-            </button>
-          </div>
+          <span x-show="(summary.running_modes || []).length > 1"
+                class="hidden sm:inline-block text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-400/30 text-emerald-300 whitespace-nowrap"
+                title="模拟盘、测试网、生产实盘三个交易引擎正在后台独立同时运行">
+            三盘并行
+          </span>
 
           <!-- Compact Live Ticker -->
           <div class="hidden xl:flex items-center gap-2.5 text-[11px] font-mono-num text-slate-300 pl-2.5 border-l border-[#223040]">

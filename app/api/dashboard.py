@@ -6,14 +6,14 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.engine.trading_engine import TradingEngine
+from app.engine.manager import EngineManager
 from app.models import AccountSnapshot
 
 router = APIRouter(tags=["dashboard"])
 
 
-def get_engine(request: Request) -> TradingEngine:
-    return request.app.state.engine
+def get_manager(request: Request) -> EngineManager:
+    return request.app.state.engine_manager
 
 
 def _resolve_mode(mode: str | None, default_mode: str) -> str:
@@ -28,20 +28,23 @@ def _resolve_mode(mode: str | None, default_mode: str) -> str:
 @router.get("/api/dashboard/summary")
 async def dashboard_summary(
     mode: str | None = None,
-    engine: TradingEngine = Depends(get_engine),
+    manager: EngineManager = Depends(get_manager),
 ):
-    target_mode = _resolve_mode(mode, engine.trading_mode)
-    return await engine.get_dashboard_summary(view_mode=target_mode)
+    target_mode = _resolve_mode(mode, manager.default_mode)
+    eng = manager.get_engine(target_mode)
+    data = await eng.get_dashboard_summary(view_mode=target_mode)
+    data["running_modes"] = manager.running_modes()
+    return data
 
 
 @router.get("/api/dashboard/equity-curve")
 async def equity_curve(
     limit: int = 200,
     mode: str | None = None,
-    engine: TradingEngine = Depends(get_engine),
+    manager: EngineManager = Depends(get_manager),
     db: Session = Depends(get_db),
 ):
-    target_mode = _resolve_mode(mode, engine.trading_mode)
+    target_mode = _resolve_mode(mode, manager.default_mode)
     rows = db.scalars(
         select(AccountSnapshot)
         .where(AccountSnapshot.trading_mode == target_mode)
@@ -64,7 +67,12 @@ async def equity_curve(
 
 
 @router.get("/api/coins")
-async def list_coins(engine: TradingEngine = Depends(get_engine)):
+async def list_coins(
+    mode: str | None = None,
+    manager: EngineManager = Depends(get_manager),
+):
+    target_mode = _resolve_mode(mode, manager.default_mode)
+    engine = manager.get_engine(target_mode)
     meta = await engine.client.get_coins_meta()
     mids = await engine.client.get_all_mids()
     # Prioritize popular coins at the top
@@ -86,15 +94,22 @@ async def list_coins(engine: TradingEngine = Depends(get_engine)):
 @router.websocket("/ws/live")
 async def ws_live(websocket: WebSocket):
     await websocket.accept()
-    engine: TradingEngine = websocket.app.state.engine
+    manager: EngineManager = websocket.app.state.engine_manager
+    req_mode = (websocket.query_params.get("mode") or manager.default_mode).strip().upper()
+    if req_mode not in ("PAPER", "TESTNET", "MAINNET"):
+        req_mode = manager.default_mode
+    engine = manager.get_engine(req_mode)
     q = engine.subscribe()
     try:
-        # Send immediate snapshot
+        # Send immediate snapshot for this mode
         initial = await engine.build_live_payload()
+        initial["summary"]["running_modes"] = manager.running_modes()
         await websocket.send_json(initial)
         while True:
             try:
                 data = await asyncio.wait_for(q.get(), timeout=15.0)
+                if isinstance(data, dict) and isinstance(data.get("summary"), dict):
+                    data["summary"]["running_modes"] = manager.running_modes()
                 await websocket.send_json(data)
             except asyncio.TimeoutError:
                 await websocket.send_json({"type": "ping"})

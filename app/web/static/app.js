@@ -289,7 +289,7 @@ function hypeApp() {
     connectWS() {
       this.disconnectWS();
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      const wsUrl = `${proto}//${location.host}/ws/live`;
+      const wsUrl = `${proto}//${location.host}/ws/live${this.modeQuery("?")}`;
       this.ws = new WebSocket(wsUrl);
       this.ws.onopen = () => {
         this.wsConnected = true;
@@ -346,7 +346,7 @@ function hypeApp() {
       return this.viewMode ? `${prefix}mode=${encodeURIComponent(this.viewMode)}` : "";
     },
 
-    // ---------------- Top-Bar Environment View Switching (NEVER stops backend engine) ----------------
+    // ---------------- Top-Bar Environment View Switching (All 3 engines run concurrently!) ----------------
     async switchEnvironment(targetMode) {
       if (this.envSwitching) return;
       const cur = this.viewMode || this.summary.trading_mode;
@@ -359,44 +359,9 @@ function hypeApp() {
         this.equityChart = null;
       }
       try {
-        await this.reloadAllEnvironmentData(false);
-        const engineMode = this.summary.active_engine_mode || targetMode;
-        if (engineMode !== targetMode) {
-          this.showToast(`已切换视图至 ${this.modeLabel(targetMode)}（后台仍继续运行 ${this.modeLabel(engineMode)}，不受影响）`);
-        } else {
-          this.showToast(`已切换视图至 ${this.modeLabel(targetMode)}`);
-        }
-      } finally {
-        this.envSwitching = false;
-      }
-    },
-
-    async executeEnvironmentSwitch(targetMode) {
-      if (this.envSwitching) return;
-      const curEngine = this.summary.active_engine_mode;
-      if (curEngine && curEngine !== targetMode && curEngine === "MAINNET") {
-        if (!confirm(`⚠️ 注意：当前后台引擎正在运行【生产主网实盘】，切走引擎后实盘策略将暂停盯盘与止损！确定要将后台引擎切到 ${this.modeLabel(targetMode)} 吗？`)) {
-          return;
-        }
-      }
-      this.envSwitching = true;
-      const prevView = this.viewMode;
-      this.viewMode = targetMode;
-      this.showToast(`正在将后台引擎切换至 ${this.modeLabel(targetMode)}...`);
-      try {
-        await this.api("/api/settings", {
-          method: "PATCH",
-          body: JSON.stringify({ trading_mode: targetMode }),
-        });
-        this.showToast(`后台交易引擎已切换至 ${this.modeLabel(targetMode)}`);
-        if (this.equityChart) {
-          this.equityChart.destroy();
-          this.equityChart = null;
-        }
+        this.connectWS();
         await this.reloadAllEnvironmentData(true);
-      } catch (e) {
-        this.viewMode = prevView;
-        this.showToast(e.message, "error");
+        this.showToast(`已切换至 ${this.modeLabel(targetMode)}（三盘后台独立并行运行，互不干扰）`);
       } finally {
         this.envSwitching = false;
       }
@@ -499,7 +464,7 @@ function hypeApp() {
     // ---------------- Data Loaders ----------------
     async loadCoins() {
       try {
-        this.coins = await this.api("/api/coins");
+        this.coins = await this.api(`/api/coins${this.modeQuery("?")}`);
         if (this.coins.length > 0 && !this.coins.find((c) => c.symbol === this.simTool.symbol)) {
           this.simTool.symbol = this.coins[0].symbol;
           this.simTool.search = this.coins[0].symbol;
@@ -744,7 +709,7 @@ function hypeApp() {
         const sym = (this.form.symbol || "HYPE").toUpperCase();
         const coin = this.coins.find((c) => c.symbol === sym);
         const refPrice = coin && coin.mark_price > 0 ? coin.mark_price : 20.0;
-        this.preview = await this.api("/api/strategies/preview", {
+        this.preview = await this.api(`/api/strategies/preview${this.modeQuery("?")}`, {
           method: "POST",
           body: JSON.stringify({
             symbol: sym,
@@ -802,7 +767,7 @@ function hypeApp() {
           });
           this.showToast("策略参数已更新");
         } else {
-          await this.api("/api/strategies", {
+          await this.api(`/api/strategies${this.modeQuery("?")}`, {
             method: "POST",
             body: JSON.stringify(payload),
           });
@@ -1011,7 +976,7 @@ function hypeApp() {
 
     async testConnection() {
       try {
-        const res = await this.api("/api/settings/test-connection", { method: "POST" });
+        const res = await this.api(`/api/settings/test-connection${this.modeQuery("?")}`, { method: "POST" });
         this.connTestResult = JSON.stringify(res, null, 2);
         this.showToast(res.message || "测试完成", res.ok ? "ok" : "error");
       } catch (e) {
@@ -1043,7 +1008,7 @@ function hypeApp() {
     async triggerEmergencyStop() {
       if (!confirm(`⚠️ 一键急停将立即撤销 [${this.modeLabel(this.summary.trading_mode)}] 所有挂单并市价平掉所有持仓！确认执行吗？`)) return;
       try {
-        const res = await this.api("/api/emergency-stop", { method: "POST" });
+        const res = await this.api(`/api/emergency-stop${this.modeQuery("?")}`, { method: "POST" });
         this.showToast(`急停完成：平仓 ${res.closed_strategies} 个，撤单 ${res.canceled_orders} 笔`, "warn");
         await Promise.all([this.loadSummary(), this.loadStrategies()]);
       } catch (e) {

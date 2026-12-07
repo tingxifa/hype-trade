@@ -6,15 +6,15 @@ from sqlalchemy.orm import Session
 
 from app.auth import require_auth
 from app.database import get_db
-from app.engine.trading_engine import TradingEngine
+from app.engine.manager import EngineManager
 from app.models import EventLog, OrderRecord, RollCycle, Strategy
 from app.schemas import EventLogOut, OrderOut, RollCycleOut
 
 router = APIRouter(tags=["orders_logs"])
 
 
-def get_engine(request: Request) -> TradingEngine:
-    return request.app.state.engine
+def get_manager(request: Request) -> EngineManager:
+    return request.app.state.engine_manager
 
 
 def _resolve_mode(mode: str | None, default_mode: str) -> str:
@@ -32,10 +32,10 @@ async def list_orders(
     status: str | None = None,
     mode: str | None = None,
     limit: int = 100,
-    engine: TradingEngine = Depends(get_engine),
+    manager: EngineManager = Depends(get_manager),
     db: Session = Depends(get_db),
 ):
-    target_mode = _resolve_mode(mode, engine.trading_mode)
+    target_mode = _resolve_mode(mode, manager.default_mode)
     stmt = (
         select(OrderRecord)
         .where(OrderRecord.trading_mode == target_mode)
@@ -53,17 +53,13 @@ async def list_orders(
 @router.post("/api/orders/{cloid}/cancel", dependencies=[Depends(require_auth)])
 async def cancel_order(
     cloid: str,
-    engine: TradingEngine = Depends(get_engine),
+    manager: EngineManager = Depends(get_manager),
     db: Session = Depends(get_db),
 ):
     rec = db.scalar(select(OrderRecord).where(OrderRecord.cloid == cloid))
     if not rec:
         raise HTTPException(status_code=404, detail="订单不存在")
-    if rec.trading_mode != engine.trading_mode:
-        raise HTTPException(
-            status_code=400,
-            detail=f"该订单属于 {rec.trading_mode} 环境，请先切换交易引擎到对应环境再撤单",
-        )
+    engine = manager.get_engine(rec.trading_mode)
     if rec.status != "OPEN":
         raise HTTPException(status_code=400, detail=f"订单状态为 {rec.status}，无法撤单")
     ok = await engine.client.cancel_order(rec.symbol, rec.cloid, rec.exchange_oid)
@@ -84,10 +80,10 @@ async def cancel_order(
 async def list_all_cycles(
     mode: str | None = None,
     limit: int = 100,
-    engine: TradingEngine = Depends(get_engine),
+    manager: EngineManager = Depends(get_manager),
     db: Session = Depends(get_db),
 ):
-    target_mode = _resolve_mode(mode, engine.trading_mode)
+    target_mode = _resolve_mode(mode, manager.default_mode)
     stmt = (
         select(RollCycle)
         .join(Strategy, RollCycle.strategy_id == Strategy.id)
@@ -105,10 +101,10 @@ async def list_logs(
     level: str | None = None,
     mode: str | None = None,
     limit: int = 150,
-    engine: TradingEngine = Depends(get_engine),
+    manager: EngineManager = Depends(get_manager),
     db: Session = Depends(get_db),
 ):
-    target_mode = _resolve_mode(mode, engine.trading_mode)
+    target_mode = _resolve_mode(mode, manager.default_mode)
     stmt = (
         select(EventLog)
         .where(EventLog.trading_mode == target_mode)

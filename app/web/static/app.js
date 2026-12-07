@@ -458,7 +458,7 @@ function hypeApp() {
       this.form.reentry_mode = "HYBRID";
       this.form.reentry_rebound_pct = isMajor ? 0.4 : 0.6;
       this.form.reentry_candle_interval = "5m";
-      this.form.reentry_confirm_candles = 1;
+      this.form.reentry_confirm_candles = 2;
       this.form.reentry_require_ema = true;
     },
 
@@ -662,7 +662,7 @@ function hypeApp() {
         reentry_mode: "HYBRID",
         reentry_rebound_pct: 0.6,
         reentry_candle_interval: "5m",
-        reentry_confirm_candles: 1,
+        reentry_confirm_candles: 2,
         reentry_require_ema: true,
         max_consecutive_losses: 0,
         auto_start: true,

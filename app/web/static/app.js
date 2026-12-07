@@ -346,45 +346,49 @@ function hypeApp() {
       return this.viewMode ? `${prefix}mode=${encodeURIComponent(this.viewMode)}` : "";
     },
 
-    // ---------------- Top-Bar Environment Switching ----------------
+    // ---------------- Top-Bar Environment View Switching (NEVER stops backend engine) ----------------
     async switchEnvironment(targetMode) {
       if (this.envSwitching) return;
-      // Guest: read-only local view switch (never mutates server engine mode)
-      if (!this.auth.authenticated) {
-        const cur = this.viewMode || this.summary.trading_mode;
-        if (targetMode === cur) return;
-        this.envSwitching = true;
-        this.viewMode = targetMode;
-        this.summary.trading_mode = targetMode;
-        if (this.equityChart) {
-          this.equityChart.destroy();
-          this.equityChart = null;
-        }
-        try {
-          await this.reloadAllEnvironmentData(false);
-          this.showToast(`已切换至 ${this.modeLabel(targetMode)}（只读浏览，不影响后台运行盘）`);
-        } finally {
-          this.envSwitching = false;
-        }
-        return;
+      const cur = this.viewMode || this.summary.trading_mode;
+      if (targetMode === cur) return;
+      this.envSwitching = true;
+      this.viewMode = targetMode;
+      this.summary.trading_mode = targetMode;
+      if (this.equityChart) {
+        this.equityChart.destroy();
+        this.equityChart = null;
       }
-
-      if (targetMode === this.summary.active_engine_mode && targetMode === this.summary.trading_mode) return;
-      await this.executeEnvironmentSwitch(targetMode);
+      try {
+        await this.reloadAllEnvironmentData(false);
+        const engineMode = this.summary.active_engine_mode || targetMode;
+        if (engineMode !== targetMode) {
+          this.showToast(`已切换视图至 ${this.modeLabel(targetMode)}（后台仍继续运行 ${this.modeLabel(engineMode)}，不受影响）`);
+        } else {
+          this.showToast(`已切换视图至 ${this.modeLabel(targetMode)}`);
+        }
+      } finally {
+        this.envSwitching = false;
+      }
     },
 
     async executeEnvironmentSwitch(targetMode) {
       if (this.envSwitching) return;
+      const curEngine = this.summary.active_engine_mode;
+      if (curEngine && curEngine !== targetMode && curEngine === "MAINNET") {
+        if (!confirm(`⚠️ 注意：当前后台引擎正在运行【生产主网实盘】，切走引擎后实盘策略将暂停盯盘与止损！确定要将后台引擎切到 ${this.modeLabel(targetMode)} 吗？`)) {
+          return;
+        }
+      }
       this.envSwitching = true;
       const prevView = this.viewMode;
       this.viewMode = targetMode;
-      this.showToast(`正在切换至 ${this.modeLabel(targetMode)}...`);
+      this.showToast(`正在将后台引擎切换至 ${this.modeLabel(targetMode)}...`);
       try {
         await this.api("/api/settings", {
           method: "PATCH",
           body: JSON.stringify({ trading_mode: targetMode }),
         });
-        this.showToast(`已切换至 ${this.modeLabel(targetMode)}，数据已按环境同步`);
+        this.showToast(`后台交易引擎已切换至 ${this.modeLabel(targetMode)}`);
         if (this.equityChart) {
           this.equityChart.destroy();
           this.equityChart = null;

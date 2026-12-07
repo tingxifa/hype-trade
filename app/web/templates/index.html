@@ -492,7 +492,10 @@
                 <!-- Centered Dual-Zone Progress Bar (when Holding) -->
                 <div x-show="!['COOLDOWN','TREND_WAIT'].includes(st.status)">
                   <div class="flex justify-between text-[11px] font-mono-num mb-1">
-                    <span class="text-rose-400" x-text="'止损: ' + (st.live?.stop_loss_price ? fmtPrice(st.live.stop_loss_price) : '无') + (st.stop_loss_ref === 'ANCHOR' && st.roll_mode === 'ADD_ON' ? ' (保盈)' : '')"></span>
+                    <span :class="st.live?.breakeven_active ? 'text-emerald-300 font-semibold' : 'text-rose-400'"
+                          x-text="st.live?.breakeven_active
+                            ? ('🛡️ 保本止损: ' + fmtPrice(st.live.stop_loss_price))
+                            : ('止损: ' + (st.live?.stop_loss_price ? fmtPrice(st.live.stop_loss_price) : '无') + (st.stop_loss_ref === 'ANCHOR' && st.roll_mode === 'ADD_ON' ? ' (保盈)' : ''))"></span>
                     <span :class="(st.live?.stop_loss_progress_pct || 0) > 0 ? 'text-rose-300' : 'text-emerald-300'"
                           x-text="(st.live?.stop_loss_progress_pct || 0) > 0
                             ? ('距止损 ' + fmtNum(st.live?.stop_loss_progress_pct || 0, 1) + '%')
@@ -511,7 +514,10 @@
                            :style="'width:' + Math.min(100, st.live?.roll_progress_pct || 0) + '%'"></div>
                     </div>
                   </div>
-                  <div x-show="st.take_profit_pct > 0 || st.reversal_stop_pct > 0" class="flex flex-wrap gap-2 mt-1.5 text-[10px] font-mono-num text-slate-400">
+                  <div x-show="st.take_profit_pct > 0 || st.reversal_stop_pct > 0 || st.breakeven_trigger_roe_pct > 0" class="flex flex-wrap gap-2 mt-1.5 text-[10px] font-mono-num text-slate-400">
+                    <span x-show="st.breakeven_trigger_roe_pct > 0"
+                          :class="st.live?.breakeven_active ? 'text-emerald-300 font-semibold' : 'text-sky-300/90'"
+                          x-text="st.live?.breakeven_active ? ('🛡️ 已锁定保本 ' + fmtPrice(st.live.breakeven_price)) : ('浮盈 +' + st.breakeven_trigger_roe_pct + '% 自动保本')"></span>
                     <span x-show="st.take_profit_pct > 0" class="text-emerald-300/90"
                           x-text="'止盈目标: +' + st.take_profit_pct + '% (' + (st.on_take_profit === 'PAUSE' ? '暂停' : '结束') + ')'"></span>
                     <span x-show="st.reversal_stop_pct > 0" class="text-amber-300/90"
@@ -613,7 +619,7 @@
                       <div class="text-emerald-300 font-mono-num mt-0.5" x-text="'已滚 ' + st.current_roll_count + (st.max_rolls > 0 ? '/' + st.max_rolls : '') + ' 轮'"></div>
                     </td>
                     <td class="py-3 px-2">
-                      <div x-text="st.order_type === 'MARKET' ? '市价单 (IOC)' : ('限价偏移 ' + st.entry_offset_pct + '% / ' + st.exit_offset_pct + '%')"></div>
+                      <div x-text="st.order_type === 'MAKER_CHASE' ? 'Post-Only 追单 (Maker)' : (st.order_type === 'MARKET' ? '市价单 (IOC)' : ('限价偏移 ' + st.entry_offset_pct + '% / ' + st.exit_offset_pct + '%'))"></div>
                       <div class="text-rose-300 font-mono-num mt-0.5"
                            x-text="st.stop_loss_type === 'NONE' ? '无固定止损' : ('止损: ' + (st.stop_loss_type === 'ROE_PCT' ? 'ROE -' : '反向价格 -') + st.stop_loss_pct + '% (' + (st.stop_loss_ref === 'ANCHOR' ? '锚定保盈' : '均价') + ')')"></div>
                       <div x-show="st.take_profit_pct > 0" class="text-emerald-300 font-mono-num"
@@ -1094,19 +1100,29 @@
 
             <!-- Group 3: Order Execution -->
             <div class="panel-inset p-3.5 space-y-3">
-              <div class="text-xs font-semibold text-emerald-300">3. 下单方式（市价 / 限价偏移）</div>
+              <div class="text-xs font-semibold text-emerald-300">3. 下单方式（Post-Only 省费追单 / 市价 / 限价偏移）</div>
               <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                <div>
+                <div class="col-span-2 sm:col-span-2">
                   <label class="text-[11px] text-slate-400 block mb-1">下单模式</label>
                   <select x-model="form.order_type" @change="onFormChange()" class="input-dark">
-                    <option value="MARKET">市价单 (IOC 瞬间成交)</option>
+                    <option value="MAKER_CHASE">盘口一档 Post-Only 追单 (Maker 0.015%，省67%手续费推荐)</option>
+                    <option value="MARKET">市价单 (IOC 瞬间成交，Taker 0.045%)</option>
                     <option value="LIMIT_OFFSET">限价偏移单 (±X% 挂单)</option>
                   </select>
                 </div>
-                <div x-show="form.order_type === 'MARKET'">
-                  <label class="text-[11px] text-slate-400 block mb-1">最大滑点保护 (%)</label>
+                <div x-show="form.order_type === 'MARKET' || form.order_type === 'MAKER_CHASE'">
+                  <label class="text-[11px] text-slate-400 block mb-1">兜底市价滑点 (%)</label>
                   <input type="number" step="0.1" min="0.05" max="10" x-model.number="form.market_slippage_pct" class="input-dark font-mono-num" />
                 </div>
+                <template x-if="form.order_type === 'MAKER_CHASE'">
+                  <div class="col-span-2 sm:col-span-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-300/90 bg-emerald-950/25 border border-emerald-500/25 rounded-lg px-3 py-2">
+                    <span>开仓与滚仓自动挂盘口买一/卖一 <b>Post-Only (ALO)</b>，每 5 秒自动追单最多 3 次，100% 吃 Maker 费率且零滑点；止损仍走市价保命。</span>
+                    <select x-model="form.limit_timeout_action" class="input-dark py-1 text-xs w-auto">
+                      <option value="FALLBACK_MARKET">追单 3 次未成交转市价兜底</option>
+                      <option value="CANCEL_RETRY">一直追盘口一档 (绝不吃 Taker)</option>
+                    </select>
+                  </div>
+                </template>
                 <template x-if="form.order_type === 'LIMIT_OFFSET'">
                   <div>
                     <label class="text-[11px] text-slate-400 block mb-1">开仓/加仓价格偏移 (%)</label>
@@ -1167,6 +1183,10 @@
                     <option value="STOP">停止策略（最保守）</option>
                     <option value="COOLDOWN_REOPEN">智能企稳后重开（推荐）</option>
                   </select>
+                </div>
+                <div>
+                  <label class="text-[11px] text-emerald-300 block mb-1">浮盈自动保本 ROE % (0=关)</label>
+                  <input type="number" step="1" min="0" max="500" x-model.number="form.breakeven_trigger_roe_pct" class="input-dark font-mono-num" title="浮盈达到该 ROE % 时，零手续费自动把止损线上移至成本价+手续费（保本线）" />
                 </div>
                 <div>
                   <label class="text-[11px] text-slate-400 block mb-1">移动止损回撤 % (0=关)</label>

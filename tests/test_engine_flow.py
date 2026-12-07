@@ -710,3 +710,54 @@ async def test_addon_small_notional_falls_back_to_close_reopen(env):
     summary = await engine.get_dashboard_summary()
     expected_eq = 10000.0 + summary["total_realized_pnl"] + summary["unrealized_pnl"]
     assert summary["account_equity"] == pytest.approx(expected_eq, abs=0.05)
+
+
+@pytest.mark.asyncio
+async def test_maker_chase_fee_savings_and_zero_fee_breakeven_lock(env):
+    """Tests MAKER_CHASE (Post-Only ALO Maker 0.015% fee) and zero-fee breakeven stop-loss protection."""
+    sf, paper, engine = env
+    sid = _create_strategy(
+        sf,
+        initial_margin=100.0,
+        leverage=5,
+        roll_mode="CLOSE_REOPEN",
+        trigger_type="NET_ROE_PCT",
+        trigger_pct=15.0,
+        order_type="MAKER_CHASE",
+        stop_loss_type="ROE_PCT",
+        stop_loss_pct=8.0,
+        breakeven_trigger_roe_pct=8.0,
+        on_stop_loss="COOLDOWN_REOPEN",
+    )
+    await engine.start_strategy(sid)
+
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "HOLDING"
+        # Maker fee = 500 * 0.00015 = $0.075 (1/3 of Taker $0.225!)
+        assert st.total_fees == pytest.approx(0.075, abs=0.01)
+        m0 = engine.compute_strategy_live_metrics(st)
+        assert m0.breakeven_active is False
+
+    # Price rises +1.8% (20.0 -> 20.36) -> ROE = +9.0% >= 8.0% -> zero-fee breakeven locks in!
+    paper.set_price_override("HYPE", 20.36)
+    await engine.tick()
+
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "HOLDING"
+        assert st.current_roll_count == 0  # did NOT waste fees rolling yet!
+        m1 = engine.compute_strategy_live_metrics(st)
+        assert m1.breakeven_active is True
+        assert m1.breakeven_price is not None and m1.breakeven_price > 20.0
+        assert m1.stop_loss_price == m1.breakeven_price
+
+    # Price pulls back to 20.01 (below breakeven ~20.024) -> exits at breakeven with 0 loss streak!
+    paper.set_price_override("HYPE", 20.01)
+    await engine.tick()
+
+    with sf() as db:
+        st = db.get(Strategy, sid)
+        assert st.status == "COOLDOWN"
+        assert st.consecutive_losses == 0  # breakeven exit is not a losing trade!
+        assert st.current_margin >= 99.5  # principal preserved instead of losing -8% ($8)!

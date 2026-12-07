@@ -46,6 +46,7 @@ class Strategy(Base):
     stop_loss_type: Mapped[str] = mapped_column(String(20), nullable=False, default="ROE_PCT")  # NONE | ROE_PCT | PRICE_PCT
     stop_loss_pct: Mapped[float] = mapped_column(Float, nullable=False, default=10.0)
     stop_loss_ref: Mapped[str] = mapped_column(String(16), nullable=False, default="ANCHOR")  # ANCHOR | ENTRY
+    breakeven_trigger_roe_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 0 = off; e.g. 8.0 = move SL to breakeven at +8% ROE
     trailing_stop_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 0 = disabled
     max_drawdown_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 0 = disabled
     reversal_stop_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 0 = disabled; e.g. 20.0 = 20% trend reversal

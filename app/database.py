@@ -77,6 +77,7 @@ def init_db(target_engine=None) -> None:
                     ("trend_recovery_interval", "VARCHAR(8) NOT NULL DEFAULT '1h'"),
                     ("trend_recovery_rebound_pct", "FLOAT NOT NULL DEFAULT 5.0"),
                     ("trend_recovery_reset_margin", "BOOLEAN NOT NULL DEFAULT 0"),
+                    ("breakeven_trigger_roe_pct", "FLOAT NOT NULL DEFAULT 0.0"),
                 ]
                 for col_name, col_def in migrations:
                     if col_name not in st_cols:

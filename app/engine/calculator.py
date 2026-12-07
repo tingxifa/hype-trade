@@ -78,7 +78,7 @@ def calc_limit_offset_price(base_price: float, offset_pct: float, sz_decimals: i
 
 
 def get_fee_rate(order_type: str) -> float:
-    return DEFAULT_MAKER_FEE_RATE if order_type == "LIMIT_OFFSET" else DEFAULT_TAKER_FEE_RATE
+    return DEFAULT_MAKER_FEE_RATE if order_type in ("LIMIT_OFFSET", "MAKER_CHASE") else DEFAULT_TAKER_FEE_RATE
 
 
 def calc_net_roe_pct(

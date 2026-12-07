@@ -9,7 +9,7 @@ SideType = Literal["LONG", "SHORT"]
 MarginModeType = Literal["ISOLATED", "CROSS"]
 RollModeType = Literal["CLOSE_REOPEN", "ADD_ON"]
 TriggerType = Literal["PRICE_PCT", "NET_ROE_PCT"]
-OrderModeType = Literal["MARKET", "LIMIT_OFFSET"]
+OrderModeType = Literal["MARKET", "LIMIT_OFFSET", "MAKER_CHASE"]
 TimeoutActionType = Literal["FALLBACK_MARKET", "CANCEL_RETRY", "WAIT"]
 StopLossType = Literal["NONE", "ROE_PCT", "PRICE_PCT"]
 StopLossRefType = Literal["ANCHOR", "ENTRY"]
@@ -52,6 +52,7 @@ class StrategyBase(BaseModel):
     stop_loss_type: StopLossType = "ROE_PCT"
     stop_loss_pct: float = Field(10.0, ge=0.0, le=500.0)
     stop_loss_ref: StopLossRefType = "ANCHOR"
+    breakeven_trigger_roe_pct: float = Field(0.0, ge=0.0, le=500.0)
     trailing_stop_pct: float = Field(0.0, ge=0.0, le=100.0)
     max_drawdown_pct: float = Field(0.0, ge=0.0, le=99.0)
     reversal_stop_pct: float = Field(0.0, ge=0.0, le=99.0)
@@ -102,6 +103,7 @@ class StrategyUpdate(BaseModel):
     stop_loss_type: StopLossType | None = None
     stop_loss_pct: float | None = Field(None, ge=0.0, le=500.0)
     stop_loss_ref: StopLossRefType | None = None
+    breakeven_trigger_roe_pct: float | None = Field(None, ge=0.0, le=500.0)
     trailing_stop_pct: float | None = Field(None, ge=0.0, le=100.0)
     max_drawdown_pct: float | None = Field(None, ge=0.0, le=99.0)
     reversal_stop_pct: float | None = Field(None, ge=0.0, le=99.0)
@@ -130,6 +132,8 @@ class StrategyLiveMetrics(BaseModel):
     price_change_pct: float = 0.0
     next_roll_price: float | None = None
     stop_loss_price: float | None = None
+    breakeven_active: bool = False
+    breakeven_price: float | None = None
     trailing_stop_price: float | None = None
     reversal_stop_price: float | None = None
     est_liq_price: float | None = None

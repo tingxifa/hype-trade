@@ -497,6 +497,7 @@ class PaperExchangeClient(ExchangeClient):
         limit_price: float,
         reduce_only: bool,
         cloid: str,
+        post_only: bool = False,
     ) -> OrderResult:
         sym = symbol.upper()
         meta = self._get_symbol_meta(sym)
@@ -509,7 +510,29 @@ class PaperExchangeClient(ExchangeClient):
         cur_px = mids.get(sym, 0.0)
         oid = f"paper-{uuid.uuid4().hex[:10]}"
 
-        # If limit price immediately crosses current mid price, fill immediately as taker
+        # Post-Only (ALO) top-of-book Maker order in Paper mode fills at Maker fee (0.015%) with 0 slippage
+        if post_only and cur_px > 0 and ((is_buy and lpx >= cur_px) or ((not is_buy) and lpx <= cur_px)):
+            fill_px = lpx
+            ok, fee, err = self._execute_fill(
+                symbol=sym,
+                is_buy=is_buy,
+                size=sz,
+                fill_price=fill_px,
+                reduce_only=reduce_only,
+                is_maker=True,
+            )
+            if not ok:
+                return OrderResult(cloid=cloid, status="FAILED", error_message=err)
+            return OrderResult(
+                cloid=cloid,
+                exchange_oid=oid,
+                status="FILLED",
+                filled_size=sz,
+                avg_fill_price=fill_px,
+                fee=fee,
+            )
+
+        # If regular GTC limit price immediately crosses current mid price, fill immediately as taker
         if cur_px > 0 and ((is_buy and lpx >= cur_px) or ((not is_buy) and lpx <= cur_px)):
             fill_px = cur_px
             ok, fee, err = self._execute_fill(

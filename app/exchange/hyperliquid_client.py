@@ -438,6 +438,21 @@ class HyperliquidExchangeClient(ExchangeClient):
         )
         return self._parse_order_response(cloid, res, is_maker=False)
 
+    async def get_best_bid_ask(self, symbol: str) -> tuple[float | None, float | None]:
+        sym = symbol.upper()
+        await asyncio.to_thread(self._ensure_clients)
+        try:
+            book = await asyncio.to_thread(self._info.l2_snapshot, sym)
+            levels = book.get("levels", [[], []]) if isinstance(book, dict) else [[], []]
+            best_bid = float(levels[0][0]["px"]) if levels and levels[0] else None
+            best_ask = float(levels[1][0]["px"]) if len(levels) > 1 and levels[1] else None
+            if best_bid and best_ask:
+                return best_bid, best_ask
+        except Exception as exc:
+            logger.debug("get_best_bid_ask l2_snapshot fallback for %s: %s", sym, exc)
+        mid = await self.get_mid_price(sym)
+        return mid, mid
+
     async def place_limit_order(
         self,
         symbol: str,
@@ -446,6 +461,7 @@ class HyperliquidExchangeClient(ExchangeClient):
         limit_price: float,
         reduce_only: bool,
         cloid: str,
+        post_only: bool = False,
     ) -> OrderResult:
         await asyncio.to_thread(self._ensure_clients)
         if self._exchange is None:
@@ -459,7 +475,7 @@ class HyperliquidExchangeClient(ExchangeClient):
             return OrderResult(cloid=cloid, status="FAILED", error_message="下单数量过小，截断后为 0")
 
         hl_cloid = Cloid.from_str(cloid)
-        order_type = {"limit": {"tif": "Gtc"}}
+        order_type = {"limit": {"tif": "Alo" if post_only else "Gtc"}}
         res = await asyncio.to_thread(
             self._exchange.order,
             sym,
@@ -470,7 +486,13 @@ class HyperliquidExchangeClient(ExchangeClient):
             reduce_only,
             hl_cloid,
         )
-        return self._parse_order_response(cloid, res, is_maker=True)
+        parsed = self._parse_order_response(cloid, res, is_maker=True)
+        # If Post-Only (ALO) would have immediately crossed the book, treat as soft CANCELED so chase requotes cleanly
+        if post_only and parsed.status == "FAILED" and parsed.error_message:
+            low = parsed.error_message.lower()
+            if "post only" in low or "immediately match" in low or "alo" in low:
+                return OrderResult(cloid=cloid, status="CANCELED", error_message="ALO_WOULD_CROSS")
+        return parsed
 
     async def check_order_status(
         self, symbol: str, cloid: str, exchange_oid: str | None = None

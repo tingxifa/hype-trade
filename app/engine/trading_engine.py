@@ -71,6 +71,7 @@ class TradingEngine:
         self._closing_reasons: dict[int, str] = {}  # strategy_id -> reason while CLOSING
         self._pending_add_info: dict[int, tuple[float, float]] = {}  # strategy_id -> (add_margin, kept_profit)
         self._reentry_candle_eval: dict[int, dict] = {}  # strategy_id -> latest candle stabilization status
+        self._maker_chase_counts: dict[int, int] = {}  # strategy_id -> requote count for MAKER_CHASE
         self._active_db: Session | None = None
 
         self.trading_mode: str = env_settings.trading_mode.upper()
@@ -1068,12 +1069,13 @@ class TradingEngine:
         limit_price: float | None,
         trigger_price: float,
         cycle_id: int | None = None,
+        post_only: bool = False,
     ) -> tuple[OrderRecord, OrderResult]:
         sz_dec = self._get_sz_decimals(st.symbol)
         sz = round_size_hl(size, sz_dec)
         cloid = new_cloid()
         order_side = "BUY" if is_buy else "SELL"
-        otype = "LIMIT" if use_limit else "MARKET"
+        otype = "LIMIT_ALO" if (use_limit and post_only) else ("LIMIT" if use_limit else "MARKET")
 
         rec = OrderRecord(
             strategy_id=st.id,
@@ -1101,6 +1103,7 @@ class TradingEngine:
                 limit_price=limit_price,
                 reduce_only=reduce_only,
                 cloid=cloid,
+                post_only=post_only,
             )
         else:
             res = await self.client.place_market_order(
@@ -1139,13 +1142,50 @@ class TradingEngine:
             rec.exchange_oid = res.exchange_oid
 
         timed_out = False
-        if res.status == "OPEN" and st.limit_timeout_sec > 0:
+        timeout_sec = 5 if st.order_type == "MAKER_CHASE" else st.limit_timeout_sec
+        if res.status == "OPEN" and timeout_sec > 0:
             created = rec.created_at
             if created.tzinfo is None:
                 created = created.replace(tzinfo=timezone.utc)
-            if (utcnow() - created).total_seconds() >= st.limit_timeout_sec:
+            if (utcnow() - created).total_seconds() >= timeout_sec:
                 timed_out = True
         return rec, res, timed_out
+
+    async def _resolve_maker_chase_price(
+        self, symbol: str, is_buy: bool, fallback_price: float, sz_dec: int
+    ) -> float:
+        try:
+            bid, ask = await self.client.get_best_bid_ask(symbol)
+            px = bid if is_buy else ask
+            if px and px > 0:
+                return round_price_hl(px, sz_dec)
+        except Exception:
+            pass
+        return round_price_hl(fallback_price, sz_dec)
+
+    def _compute_breakeven_state(self, st: Strategy, sz_dec: int) -> tuple[bool, float | None]:
+        """Zero-fee breakeven lock: once round peak ROE reaches breakeven_trigger_roe_pct, lock SL at ref + fee buffer."""
+        if (
+            not st.breakeven_trigger_roe_pct
+            or st.breakeven_trigger_roe_pct <= 0
+            or not st.entry_price
+            or st.position_size <= 0
+            or st.current_margin <= 0
+            or not st.peak_price
+        ):
+            return False, None
+        anchor = st.roll_anchor_price or st.entry_price
+        ref_px = anchor if st.stop_loss_ref == "ANCHOR" else st.entry_price
+        peak_pnl = calc_unrealized_pnl(st.side, ref_px, st.peak_price, st.position_size)
+        peak_roe = (peak_pnl / st.current_margin) * 100.0
+        if peak_roe < st.breakeven_trigger_roe_pct:
+            return False, None
+        fee_buf = 0.0012  # ~0.12% price buffer to cover maker/taker fees cleanly
+        be_px = round_price_hl(
+            ref_px * (1.0 + fee_buf) if st.side == "LONG" else ref_px * (1.0 - fee_buf),
+            sz_dec,
+        )
+        return True, be_px
 
     async def _handle_opening(self, db: Session, st: Strategy, price: float) -> None:
         is_buy = st.side == "LONG"
@@ -1156,42 +1196,70 @@ class TradingEngine:
             if not res:
                 return
             if res.status == "FILLED":
+                self._maker_chase_counts.pop(st.id, None)
                 self._finalize_open_fill(db, st, res)
                 return
             if res.status == "OPEN":
                 if not timed_out:
                     return
-                if st.limit_timeout_action == "WAIT":
-                    return
-                await self._cancel_active_order(db, st)
-                if st.limit_timeout_action == "CANCEL_RETRY":
-                    self._log_event(st.id, "INFO", "LIMIT_RETRY", f"开仓限价单超时，按最新价 ${price:.4f} 重新挂偏移单")
-                    # Fall through to place a fresh limit order
-                else:
-                    # FALLBACK_MARKET
-                    self._log_event(st.id, "WARN", "LIMIT_FALLBACK", f"开仓限价单超时({st.limit_timeout_sec}s)，自动转市价成交")
-                    notional = st.current_margin * st.leverage
-                    sz = notional / price
-                    _, mres = await self._place_order_and_record(
-                        db,
-                        st,
-                        is_buy=is_buy,
-                        size=sz,
-                        reduce_only=False,
-                        action="OPEN",
-                        use_limit=False,
-                        limit_price=None,
-                        trigger_price=price,
-                    )
-                    if mres.status == "FILLED":
-                        self._finalize_open_fill(db, st, mres)
+                if st.order_type == "MAKER_CHASE":
+                    chase_cnt = self._maker_chase_counts.get(st.id, 0) + 1
+                    await self._cancel_active_order(db, st)
+                    if chase_cnt <= 3 or st.limit_timeout_action != "FALLBACK_MARKET":
+                        self._maker_chase_counts[st.id] = chase_cnt
+                        self._log_event(st.id, "INFO", "MAKER_CHASE_REQUOTE", f"开仓 Post-Only 挂单第 {chase_cnt} 次追盘口一档 @ ${price:.4f}")
+                        # Fall through to place fresh BBO ALO order
                     else:
-                        st.status = "ERROR"
-                        st.last_error = mres.error_message or "市价兜底开仓失败"
-                        self._log_event(st.id, "ERROR", "OPEN_FAILED", st.last_error)
-                    return
+                        self._maker_chase_counts.pop(st.id, None)
+                        self._log_event(st.id, "WARN", "LIMIT_FALLBACK", "开仓 Post-Only 追单 3 次未成交，自动转市价兜底")
+                        notional = st.current_margin * st.leverage
+                        sz = notional / price
+                        _, mres = await self._place_order_and_record(
+                            db, st, is_buy=is_buy, size=sz, reduce_only=False,
+                            action="OPEN", use_limit=False, limit_price=None, trigger_price=price,
+                        )
+                        if mres.status == "FILLED":
+                            self._finalize_open_fill(db, st, mres)
+                        else:
+                            st.status = "ERROR"
+                            st.last_error = mres.error_message or "市价兜底开仓失败"
+                            self._log_event(st.id, "ERROR", "OPEN_FAILED", st.last_error)
+                        return
+                else:
+                    if st.limit_timeout_action == "WAIT":
+                        return
+                    await self._cancel_active_order(db, st)
+                    if st.limit_timeout_action == "CANCEL_RETRY":
+                        self._log_event(st.id, "INFO", "LIMIT_RETRY", f"开仓限价单超时，按最新价 ${price:.4f} 重新挂偏移单")
+                        # Fall through to place a fresh limit order
+                    else:
+                        # FALLBACK_MARKET
+                        self._log_event(st.id, "WARN", "LIMIT_FALLBACK", f"开仓限价单超时({st.limit_timeout_sec}s)，自动转市价成交")
+                        notional = st.current_margin * st.leverage
+                        sz = notional / price
+                        _, mres = await self._place_order_and_record(
+                            db,
+                            st,
+                            is_buy=is_buy,
+                            size=sz,
+                            reduce_only=False,
+                            action="OPEN",
+                            use_limit=False,
+                            limit_price=None,
+                            trigger_price=price,
+                        )
+                        if mres.status == "FILLED":
+                            self._finalize_open_fill(db, st, mres)
+                        else:
+                            st.status = "ERROR"
+                            st.last_error = mres.error_message or "市价兜底开仓失败"
+                            self._log_event(st.id, "ERROR", "OPEN_FAILED", st.last_error)
+                        return
             else:
                 st.active_order_cloid = None
+                if st.order_type == "MAKER_CHASE" and res.status == "CANCELED":
+                    # Soft ALO cancel -> retry on next tick
+                    return
                 st.status = "ERROR"
                 st.last_error = f"开仓挂单异常终止 ({res.status})"
                 self._log_event(st.id, "ERROR", "OPEN_FAILED", st.last_error)
@@ -1199,8 +1267,14 @@ class TradingEngine:
 
         # Fresh open order
         await self.client.set_leverage(st.symbol, st.leverage, st.margin_mode)
-        use_limit = st.order_type == "LIMIT_OFFSET"
-        limit_px = calc_limit_offset_price(price, st.entry_offset_pct, sz_dec) if use_limit else None
+        is_maker_chase = st.order_type == "MAKER_CHASE"
+        use_limit = is_maker_chase or (st.order_type == "LIMIT_OFFSET")
+        if is_maker_chase:
+            limit_px = await self._resolve_maker_chase_price(st.symbol, is_buy, price, sz_dec)
+        elif use_limit:
+            limit_px = calc_limit_offset_price(price, st.entry_offset_pct, sz_dec)
+        else:
+            limit_px = None
         ref_px = limit_px if (use_limit and limit_px) else price
         notional = st.current_margin * st.leverage
         if notional < 10.0:
@@ -1220,17 +1294,23 @@ class TradingEngine:
             use_limit=use_limit,
             limit_price=limit_px,
             trigger_price=price,
+            post_only=is_maker_chase,
         )
         if res.status == "FILLED":
+            self._maker_chase_counts.pop(st.id, None)
             self._finalize_open_fill(db, st, res)
         elif res.status == "OPEN":
             st.active_order_cloid = rec.cloid
+            label = "Post-Only 盘口一档挂单" if is_maker_chase else f"限价偏移单 (偏移 {st.entry_offset_pct:+.2f}%)"
             self._log_event(
                 st.id,
                 "INFO",
                 "OPEN_LIMIT_PLACED",
-                f"已挂开仓限价单 {st.symbol} {st.side} 数量 {rec.size} @ ${limit_px:.4f} (偏移 {st.entry_offset_pct:+.2f}%)",
+                f"已挂开仓{label} {st.symbol} {st.side} 数量 {rec.size} @ ${limit_px:.4f}",
             )
+        elif is_maker_chase and res.status == "CANCELED" and res.error_message == "ALO_WOULD_CROSS":
+            # Price moved before ALO landed -> stay in OPENING and retry fresh BBO next tick
+            return
         else:
             st.status = "ERROR"
             st.last_error = res.error_message or "开仓下单失败"
@@ -1361,7 +1441,23 @@ class TradingEngine:
                 await self._handle_closing(db, st, force_market=True)
                 return
 
-        # 3. Single-round reverse stop-loss (ROE_PCT or PRICE_PCT, ref = ANCHOR or ENTRY)
+        # 3a. Zero-fee Breakeven Stop-Loss (once peak ROE >= breakeven_trigger_roe_pct, lock SL at ref + fee buffer)
+        be_active, be_px = self._compute_breakeven_state(st, self._get_sz_decimals(st.symbol))
+        if be_active and be_px is not None:
+            be_hit = (st.side == "LONG" and price <= be_px) or (st.side == "SHORT" and price >= be_px)
+            if be_hit:
+                self._log_event(
+                    st.id,
+                    "INFO",
+                    "BREAKEVEN_STOP",
+                    f"触发零手续费浮盈保本止损（已锁定保本线 ${be_px:.4f}，现价 ${price:.4f}）",
+                )
+                self._closing_reasons[st.id] = "STOP_LOSS"
+                st.status = "CLOSING"
+                await self._handle_closing(db, st, force_market=True)
+                return
+
+        # 3b. Single-round reverse stop-loss (ROE_PCT or PRICE_PCT, ref = ANCHOR or ENTRY)
         if st.stop_loss_type != "NONE" and st.stop_loss_pct > 0:
             sl_hit = False
             sl_detail = ""
@@ -1472,39 +1568,70 @@ class TradingEngine:
             if not res:
                 return
             if res.status == "FILLED":
+                self._maker_chase_counts.pop(st.id, None)
                 await self._finalize_roll_close_fill(db, st, res, price)
                 return
             if res.status == "OPEN":
-                if not timed_out or st.limit_timeout_action == "WAIT":
+                if not timed_out:
                     return
-                await self._cancel_active_order(db, st)
-                if st.limit_timeout_action == "FALLBACK_MARKET":
-                    self._log_event(st.id, "WARN", "LIMIT_FALLBACK", "滚仓平仓限价单超时，自动转市价平仓")
-                    _, mres = await self._place_order_and_record(
-                        db,
-                        st,
-                        is_buy=close_is_buy,
-                        size=st.position_size,
-                        reduce_only=True,
-                        action="CLOSE_ROLL",
-                        use_limit=False,
-                        limit_price=None,
-                        trigger_price=price,
-                    )
-                    if mres.status == "FILLED":
-                        await self._finalize_roll_close_fill(db, st, mres, price)
+                if st.order_type == "MAKER_CHASE":
+                    chase_cnt = self._maker_chase_counts.get(st.id, 0) + 1
+                    await self._cancel_active_order(db, st)
+                    if chase_cnt <= 3 or st.limit_timeout_action != "FALLBACK_MARKET":
+                        self._maker_chase_counts[st.id] = chase_cnt
+                        self._log_event(st.id, "INFO", "MAKER_CHASE_REQUOTE", f"滚仓平仓 Post-Only 第 {chase_cnt} 次追盘口一档 @ ${price:.4f}")
                     else:
-                        st.status = "ERROR"
-                        st.last_error = mres.error_message or "市价滚仓平仓失败"
-                    return
-                self._log_event(st.id, "INFO", "LIMIT_RETRY", f"滚仓平仓限价单超时，按 ${price:.4f} 重新挂单")
+                        self._maker_chase_counts.pop(st.id, None)
+                        self._log_event(st.id, "WARN", "LIMIT_FALLBACK", "滚仓平仓 Post-Only 追单 3 次未成交，转市价平仓")
+                        _, mres = await self._place_order_and_record(
+                            db, st, is_buy=close_is_buy, size=st.position_size, reduce_only=True,
+                            action="CLOSE_ROLL", use_limit=False, limit_price=None, trigger_price=price,
+                        )
+                        if mres.status == "FILLED":
+                            await self._finalize_roll_close_fill(db, st, mres, price)
+                        else:
+                            st.status = "ERROR"
+                            st.last_error = mres.error_message or "市价滚仓平仓失败"
+                        return
+                else:
+                    if st.limit_timeout_action == "WAIT":
+                        return
+                    await self._cancel_active_order(db, st)
+                    if st.limit_timeout_action == "FALLBACK_MARKET":
+                        self._log_event(st.id, "WARN", "LIMIT_FALLBACK", "滚仓平仓限价单超时，自动转市价平仓")
+                        _, mres = await self._place_order_and_record(
+                            db,
+                            st,
+                            is_buy=close_is_buy,
+                            size=st.position_size,
+                            reduce_only=True,
+                            action="CLOSE_ROLL",
+                            use_limit=False,
+                            limit_price=None,
+                            trigger_price=price,
+                        )
+                        if mres.status == "FILLED":
+                            await self._finalize_roll_close_fill(db, st, mres, price)
+                        else:
+                            st.status = "ERROR"
+                            st.last_error = mres.error_message or "市价滚仓平仓失败"
+                        return
+                    self._log_event(st.id, "INFO", "LIMIT_RETRY", f"滚仓平仓限价单超时，按 ${price:.4f} 重新挂单")
             else:
                 st.active_order_cloid = None
+                if st.order_type == "MAKER_CHASE" and res.status == "CANCELED":
+                    return
                 st.status = "HOLDING"
                 return
 
-        use_limit = st.order_type == "LIMIT_OFFSET" and st.exit_offset_pct != 0.0
-        limit_px = calc_limit_offset_price(price, st.exit_offset_pct, sz_dec) if use_limit else None
+        is_maker_chase = st.order_type == "MAKER_CHASE"
+        use_limit = is_maker_chase or (st.order_type == "LIMIT_OFFSET" and st.exit_offset_pct != 0.0)
+        if is_maker_chase:
+            limit_px = await self._resolve_maker_chase_price(st.symbol, close_is_buy, price, sz_dec)
+        elif use_limit:
+            limit_px = calc_limit_offset_price(price, st.exit_offset_pct, sz_dec)
+        else:
+            limit_px = None
         rec, res = await self._place_order_and_record(
             db,
             st,
@@ -1515,17 +1642,22 @@ class TradingEngine:
             use_limit=use_limit,
             limit_price=limit_px,
             trigger_price=price,
+            post_only=is_maker_chase,
         )
         if res.status == "FILLED":
+            self._maker_chase_counts.pop(st.id, None)
             await self._finalize_roll_close_fill(db, st, res, price)
         elif res.status == "OPEN":
             st.active_order_cloid = rec.cloid
+            label = "Post-Only 盘口一档挂单" if is_maker_chase else f"限价单 (偏移 {st.exit_offset_pct:+.2f}%)"
             self._log_event(
                 st.id,
                 "INFO",
                 "ROLL_CLOSE_LIMIT_PLACED",
-                f"已挂滚仓平仓限价单 {st.symbol} @ ${limit_px:.4f} (偏移 {st.exit_offset_pct:+.2f}%)",
+                f"已挂滚仓平仓{label} {st.symbol} @ ${limit_px:.4f}",
             )
+        elif is_maker_chase and res.status == "CANCELED" and res.error_message == "ALO_WOULD_CROSS":
+            return
         else:
             st.status = "ERROR"
             st.last_error = res.error_message or "滚仓平仓失败"
@@ -1646,8 +1778,14 @@ class TradingEngine:
 
         kept = incr_pnl * st.profit_keep_ratio
         add_margin = incr_pnl - kept
-        use_limit = st.order_type == "LIMIT_OFFSET"
-        limit_px = calc_limit_offset_price(price, st.entry_offset_pct, sz_dec) if use_limit else None
+        is_maker_chase = st.order_type == "MAKER_CHASE"
+        use_limit = is_maker_chase or (st.order_type == "LIMIT_OFFSET")
+        if is_maker_chase:
+            limit_px = await self._resolve_maker_chase_price(st.symbol, add_is_buy, price, sz_dec)
+        elif use_limit:
+            limit_px = calc_limit_offset_price(price, st.entry_offset_pct, sz_dec)
+        else:
+            limit_px = None
         ref_px = limit_px if (use_limit and limit_px) else price
         add_notional = add_margin * st.leverage
 
@@ -1680,6 +1818,7 @@ class TradingEngine:
             use_limit=use_limit,
             limit_price=limit_px,
             trigger_price=price,
+            post_only=is_maker_chase,
         )
         if res.status == "FILLED":
             await self._finalize_roll_add_fill(db, st, res, price)
@@ -2094,6 +2233,12 @@ class TradingEngine:
         sl_px = calc_stop_loss_price(
             st.side, sl_ref_px, st.leverage, st.stop_loss_type, st.stop_loss_pct, sz_dec
         )
+        be_active, be_px = self._compute_breakeven_state(st, sz_dec)
+        if be_active and be_px is not None:
+            if sl_px is None:
+                sl_px = be_px
+            else:
+                sl_px = max(sl_px, be_px) if st.side == "LONG" else min(sl_px, be_px)
         trail_px = calc_trailing_stop_price(st.side, st.peak_price, st.trailing_stop_pct, sz_dec)
         rev_px = calc_trailing_stop_price(st.side, st.strategy_peak_price, st.reversal_stop_pct, sz_dec)
         liq_px = calc_est_liquidation_price(st.side, st.entry_price, st.leverage)
@@ -2130,6 +2275,8 @@ class TradingEngine:
             price_change_pct=round(px_chg, 2),
             next_roll_price=next_roll,
             stop_loss_price=sl_px,
+            breakeven_active=be_active,
+            breakeven_price=be_px,
             trailing_stop_price=trail_px,
             reversal_stop_price=rev_px,
             est_liq_price=round(liq_px, 4),

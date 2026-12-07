@@ -80,6 +80,10 @@ class ExchangeClient(ABC):
         mids = await self.get_all_mids()
         return mids.get(symbol.upper())
 
+    async def get_best_bid_ask(self, symbol: str) -> tuple[float | None, float | None]:
+        mid = await self.get_mid_price(symbol)
+        return mid, mid
+
     async def get_candles(self, symbol: str, interval: str = "5m", limit: int = 25) -> list[Candle]:
         return []
 
@@ -112,6 +116,7 @@ class ExchangeClient(ABC):
         limit_price: float,
         reduce_only: bool,
         cloid: str,
+        post_only: bool = False,
     ) -> OrderResult:
         ...
 

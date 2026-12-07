@@ -1143,13 +1143,56 @@ class TradingEngine:
 
         timed_out = False
         timeout_sec = 5 if st.order_type == "MAKER_CHASE" else st.limit_timeout_sec
-        if res.status == "OPEN" and timeout_sec > 0:
+        if res.status == "OPEN":
+            if timeout_sec > 0:
+                created = rec.created_at
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+                if (utcnow() - created).total_seconds() >= timeout_sec:
+                    timed_out = True
+        elif res.status == "CANCELED":
+            # Grace period: if order was placed < 3s ago, Hyperliquid info node may not have indexed it yet
             created = rec.created_at
             if created.tzinfo is None:
                 created = created.replace(tzinfo=timezone.utc)
-            if (utcnow() - created).total_seconds() >= timeout_sec:
-                timed_out = True
+            if (utcnow() - created).total_seconds() < 3.0 and not isinstance(self.client, PaperExchangeClient):
+                res = OrderResult(cloid=cloid, exchange_oid=rec.exchange_oid, status="OPEN")
+                rec.status = "OPEN"
         return rec, res, timed_out
+
+    async def _clamp_open_margin(self, st: Strategy, *, use_limit: bool, force_refresh: bool = False) -> float:
+        """
+        Ensure open margin respects real account available_balance with a small fee/slippage buffer
+        so tiny funding/fee/rounding drifts never trigger Hyperliquid 'Insufficient margin' errors.
+        """
+        safety_factor = 0.985 if use_limit else 0.975
+        desired = st.current_margin
+        acct = None
+        if not force_refresh and self._last_account_state is not None:
+            acct = self._last_account_state
+        if acct is None or force_refresh or desired > acct.available_balance * safety_factor:
+            try:
+                if isinstance(self.client, HyperliquidExchangeClient):
+                    acct = await self.client.get_account_state(force=True)
+                else:
+                    acct = await self.client.get_account_state()
+                self._last_account_state = acct
+            except Exception:
+                return desired
+
+        max_safe = round(max(0.0, acct.available_balance * safety_factor), 4)
+        if max_safe > 0 and desired > max_safe:
+            if max_safe * st.leverage >= 10.0:
+                self._log_event(
+                    st.id,
+                    "INFO",
+                    "MARGIN_AUTO_CLAMP",
+                    f"保证金自动校准：理论本金 ${desired:.2f} > 可用余额 ${acct.available_balance:.2f}，已按留出手续费缓冲后的 ${max_safe:.2f} 下单",
+                )
+                st.current_margin = max_safe
+                return max_safe
+            return max_safe
+        return desired
 
     async def _resolve_maker_chase_price(
         self, symbol: str, is_buy: bool, fallback_price: float, sz_dec: int
@@ -1276,10 +1319,11 @@ class TradingEngine:
         else:
             limit_px = None
         ref_px = limit_px if (use_limit and limit_px) else price
-        notional = st.current_margin * st.leverage
+        effective_margin = await self._clamp_open_margin(st, use_limit=use_limit)
+        notional = effective_margin * st.leverage
         if notional < 10.0:
             st.status = "ERROR"
-            st.last_error = f"名义仓位 ${notional:.2f} 小于最低下单额 $10"
+            st.last_error = f"名义仓位 ${notional:.2f}（可用保证金 ${effective_margin:.2f} × {st.leverage}x）小于最低下单额 $10"
             self._log_event(st.id, "ERROR", "MIN_NOTIONAL", st.last_error)
             return
 
@@ -1296,6 +1340,30 @@ class TradingEngine:
             trigger_price=price,
             post_only=is_maker_chase,
         )
+        # Auto-retry once with force-refreshed available balance if Hyperliquid still reports Insufficient margin
+        if res.status == "FAILED" and res.error_message and "insufficient margin" in res.error_message.lower():
+            retry_margin = await self._clamp_open_margin(st, use_limit=False, force_refresh=True)
+            retry_margin = round(retry_margin * 0.98, 4)
+            if retry_margin * st.leverage >= 10.0 and retry_margin < effective_margin:
+                st.current_margin = retry_margin
+                self._log_event(
+                    st.id,
+                    "WARN",
+                    "MARGIN_RETRY",
+                    f"检测到保证金略微不足，已按实时可用余量自动下调至 ${retry_margin:.2f} 重试开仓",
+                )
+                rec, res = await self._place_order_and_record(
+                    db,
+                    st,
+                    is_buy=is_buy,
+                    size=(retry_margin * st.leverage) / ref_px,
+                    reduce_only=False,
+                    action="OPEN",
+                    use_limit=use_limit,
+                    limit_price=limit_px,
+                    trigger_price=price,
+                    post_only=is_maker_chase,
+                )
         if res.status == "FILLED":
             self._maker_chase_counts.pop(st.id, None)
             self._finalize_open_fill(db, st, res)

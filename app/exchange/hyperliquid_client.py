@@ -502,7 +502,24 @@ class HyperliquidExchangeClient(ExchangeClient):
             return OrderResult(cloid=cloid, status="FAILED", error_message="未配置主钱包地址")
         hl_cloid = Cloid.from_str(cloid)
         res = await asyncio.to_thread(self._info.query_order_by_cloid, self.account_address, hl_cloid)
+        # Fallback to query_order_by_oid when cloid lookup hasn't indexed yet or returns unknownOid
+        if (not isinstance(res, dict) or res.get("status") != "order") and exchange_oid and str(exchange_oid).isdigit():
+            try:
+                res = await asyncio.to_thread(self._info.query_order_by_oid, self.account_address, int(exchange_oid))
+            except Exception:
+                pass
         if not isinstance(res, dict) or res.get("status") != "order":
+            # Double-check live open_orders before ever concluding CANCELED (prevents orphaned orders locking margin!)
+            try:
+                open_orders = await asyncio.to_thread(self._info.open_orders, self.account_address)
+                for oo in (open_orders or []):
+                    if (
+                        str(oo.get("cloid", "")).lower() == cloid.lower()
+                        or (exchange_oid and str(oo.get("oid", "")) == str(exchange_oid))
+                    ):
+                        return OrderResult(cloid=cloid, exchange_oid=str(oo.get("oid", exchange_oid or "")), status="OPEN")
+            except Exception:
+                pass
             return OrderResult(cloid=cloid, exchange_oid=exchange_oid, status="CANCELED")
         order_wrap = res.get("order", {})
         status_str = str(order_wrap.get("status", "")).lower()

@@ -1230,6 +1230,67 @@ class TradingEngine:
         )
         return True, be_px
 
+    async def _try_adopt_live_exchange_position(self, db: Session, st: Strategy) -> bool:
+        """
+        On live Hyperliquid, before placing a fresh open order (or if order polling missed a fast fill),
+        check if the exchange ALREADY holds an open position in the same symbol & side.
+        If so, adopt it into HOLDING instead of double-opening or failing with Insufficient margin!
+        """
+        if isinstance(self.client, PaperExchangeClient):
+            return False
+        try:
+            acct = await self.client.get_account_state(force=True)
+            self._last_account_state = acct
+        except Exception:
+            return False
+        pos = acct.positions.get(st.symbol)
+        if not pos or pos.size <= 0 or pos.side != st.side:
+            return False
+
+        st.position_size = pos.size
+        st.entry_price = pos.entry_price
+        st.roll_anchor_price = pos.entry_price
+        st.peak_price = pos.entry_price
+        if st.strategy_peak_price is None:
+            st.strategy_peak_price = pos.entry_price
+        elif st.side == "LONG" and pos.entry_price > st.strategy_peak_price:
+            st.strategy_peak_price = pos.entry_price
+        elif st.side == "SHORT" and pos.entry_price < st.strategy_peak_price:
+            st.strategy_peak_price = pos.entry_price
+        st.active_order_cloid = None
+        st.last_error = None
+        st.stop_reason = None
+        st.status = "HOLDING"
+        self._maker_chase_counts.pop(st.id, None)
+
+        open_cycle = db.scalar(
+            select(RollCycle)
+            .where(RollCycle.strategy_id == st.id, RollCycle.close_reason == "OPEN")
+            .order_by(desc(RollCycle.id))
+        )
+        if not open_cycle:
+            db.add(
+                RollCycle(
+                    strategy_id=st.id,
+                    round_no=st.current_roll_count + 1,
+                    roll_mode=st.roll_mode,
+                    side=st.side,
+                    leverage=st.leverage,
+                    margin_used=round(st.current_margin, 4),
+                    entry_price=pos.entry_price,
+                    size=pos.size,
+                    fee=0.0,
+                    close_reason="OPEN",
+                )
+            )
+        self._log_event(
+            st.id,
+            "INFO",
+            "POSITION_ADOPTED",
+            f"检测到 Hyperliquid 已有同向实盘持仓 {pos.size} {st.symbol} @ ${pos.entry_price:.5f}，已自动接管同步为持仓监控（避免重复开仓）",
+        )
+        return True
+
     async def _handle_opening(self, db: Session, st: Strategy, price: float) -> None:
         is_buy = st.side == "LONG"
         sz_dec = self._get_sz_decimals(st.symbol)
@@ -1300,6 +1361,9 @@ class TradingEngine:
                         return
             else:
                 st.active_order_cloid = None
+                # Before concluding canceled/failed, check if the order actually filled on Hyperliquid!
+                if await self._try_adopt_live_exchange_position(db, st):
+                    return
                 if st.order_type == "MAKER_CHASE" and res.status == "CANCELED":
                     # Soft ALO cancel -> retry on next tick
                     return
@@ -1307,6 +1371,10 @@ class TradingEngine:
                 st.last_error = f"开仓挂单异常终止 ({res.status})"
                 self._log_event(st.id, "ERROR", "OPEN_FAILED", st.last_error)
                 return
+
+        # Before placing a fresh open order, check if Hyperliquid already has a live position for this strategy!
+        if await self._try_adopt_live_exchange_position(db, st):
+            return
 
         # Fresh open order
         await self.client.set_leverage(st.symbol, st.leverage, st.margin_mode)
